@@ -1,7 +1,10 @@
 ; Inno Setup script for FaceForge.
 ;
-; Build with packaging\windows\build_installer.ps1 (or directly):
-;   iscc /DVersion=0.2.0 /DSourceDir=C:\path\to\build-native ^
+; Build with packaging\windows\build_installer.ps1 (or directly). SourceDir must
+; be a staged folder of just the binaries (the exe, its DLLs and the MSVC
+; runtime), not build-native: otherwise the installer embeds the whole CMake/VS
+; build tree.
+;   iscc /DVersion=0.2.0 /DSourceDir=C:\path\to\stage ^
 ;        /DOutputDir=C:\path\to\dist /DRepoRoot=C:\path\to\repo faceforge.iss
 ;
 ; The installer is per-user by default (no admin, installs under

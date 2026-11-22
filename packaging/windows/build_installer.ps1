@@ -17,23 +17,26 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "packaging_common.ps1")
 
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$bin = Join-Path $root "build-native"
 $dist = Join-Path $root "dist"
 $iss = Join-Path $PSScriptRoot "faceforge.iss"
+$stage = Join-Path $dist "installer-stage"
 
-if (-not (Test-Path (Join-Path $bin "faceforge-gui.exe"))) {
-    throw "build-native\faceforge-gui.exe is missing; build the GUI first."
+# Stage only the binaries (plus the MSVC runtime) so the installer does not
+# embed the CMake/VS build tree.
+New-AppStage -Root $root -Stage $stage -BinariesOnly
+try {
+    & $Iscc `
+        "/DVersion=$Version" `
+        "/DSourceDir=$stage" `
+        "/DOutputDir=$dist" `
+        "/DRepoRoot=$root" `
+        $iss
+    if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
+} finally {
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 }
-New-Item -ItemType Directory -Force -Path $dist | Out-Null
-
-& $Iscc `
-    "/DVersion=$Version" `
-    "/DSourceDir=$bin" `
-    "/DOutputDir=$dist" `
-    "/DRepoRoot=$root" `
-    $iss
-if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
 
 Get-ChildItem (Join-Path $dist "*.exe") | ForEach-Object { Write-Host "==> $($_.FullName)" }

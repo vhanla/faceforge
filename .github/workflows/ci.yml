@@ -60,6 +60,11 @@ jobs:
           tar tzf dist/faceforge-0.0.0-ci-linux-x64.tar.gz | grep -q bin/faceforge-gui
           dpkg-deb --info dist/faceforge_0.0.0-ci_amd64.deb > /dev/null
           dpkg-deb --contents dist/faceforge_0.0.0-ci_amd64.deb | grep -q usr/bin/faceforge-gui
+          # The AppImage must ship the real binary (a symlinked AppRun once
+          # clobbered it with the wrapper script) and start headlessly.
+          dist/faceforge-0.0.0-ci-x86_64.AppImage --appimage-extract > /dev/null
+          file squashfs-root/usr/bin/faceforge-gui | grep -q ELF
+          LD_LIBRARY_PATH=squashfs-root/usr/lib squashfs-root/usr/bin/faceforge-gui --help | grep -qi usage
 
       - name: Smoke test
         run: |
@@ -128,6 +133,16 @@ jobs:
         run: |
           if (-not (Test-Path "dist\faceforge-0.0.0-ci-windows-x64.zip")) { throw "portable zip missing" }
           if (-not (Test-Path "dist\faceforge-0.0.0-ci-windows-x64-setup.exe")) { throw "installer missing" }
+          # The zip must ship only a clean binary set: the exe, its DLLs and the
+          # MSVC runtime. A .vcxproj means the whole build tree leaked in.
+          Expand-Archive "dist\faceforge-0.0.0-ci-windows-x64.zip" "$env:RUNNER_TEMP\ffzip" -Force
+          $stage = "$env:RUNNER_TEMP\ffzip\faceforge-0.0.0-ci-windows-x64"
+          if (Get-ChildItem -Recurse $stage -Filter *.vcxproj) { throw "portable zip contains build files (*.vcxproj)" }
+          if (-not (Test-Path "$stage\faceforge-gui.exe")) { throw "portable zip missing faceforge-gui.exe" }
+          if (-not (Test-Path "$stage\faceforge.dll")) { throw "portable zip missing faceforge.dll" }
+          if (-not (Test-Path "$stage\onnxruntime.dll")) { throw "portable zip missing onnxruntime.dll" }
+          if (-not (Get-ChildItem $stage -Filter "MSVCP140*.dll")) { throw "portable zip missing MSVCP140 runtime" }
+          if (-not (Get-ChildItem $stage -Filter "VCRUNTIME140*.dll")) { throw "portable zip missing VCRUNTIME140 runtime" }
 
       - name: Smoke test
         shell: pwsh

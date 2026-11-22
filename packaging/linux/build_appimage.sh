@@ -69,8 +69,10 @@ export LD_LIBRARY_PATH="$APPDIR/usr/lib:$ROOT/third_party/onnxruntime/lib:${LD_L
   --desktop-file "$APPDIR/usr/share/applications/faceforge.desktop" \
   --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/faceforge.png"
 
-# linuxdeploy generates a plain AppRun; replace it so the app always starts in
-# a per-user, writable data directory.
+# linuxdeploy leaves AppRun as a symlink to the main executable. Remove it
+# before writing, otherwise `cat >` follows the link and overwrites the real
+# binary with this wrapper script (which recurses and dies with E2BIG).
+rm -f "$APPDIR/AppRun"
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
@@ -81,6 +83,13 @@ cd "$DATA" 2>/dev/null || cd "$HOME"
 exec "$HERE/usr/bin/faceforge-gui" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
+
+# Guard against regressing to the symlink-clobber bug above: the executable
+# must still be an ELF binary, not the wrapper script.
+if ! file "$APPDIR/usr/bin/faceforge-gui" | grep -q ELF; then
+  echo "error: usr/bin/faceforge-gui is not an ELF binary (AppRun write clobbered it)" >&2
+  exit 1
+fi
 
 ARCH="$ARCH" "$TOOLS/appimagetool" "$APPDIR" "$DIST/faceforge-${VERSION}-${ARCH}.AppImage"
 echo "==> $DIST/faceforge-${VERSION}-${ARCH}.AppImage"
