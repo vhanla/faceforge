@@ -52,6 +52,10 @@ compare the original against the result with a toggleable face overlay.
   identity, clear the library with `Clear`, or pick a specific identity for any
   target face from that face's dropdown — combinations are unlimited
   (e.g. one face from `lena.jpg`, the rest from `messi.jpg`).
+- **Faces page.** A persistent, searchable identity manager: name each face,
+  group it by group/subgroup or character, tag expressions, mark favorites and
+  reuse the library across photo and video projects. Stored as a JSON index plus
+  PNG crops under `faces/` next to the settings file (override with `faces_dir`).
 - **Hot per-face updates.** Every swapped face is cached as a 128×128 patch and
   its affine matrix, tagged with the identity, mouth flag and working
   resolution that produced it, so toggling a face or reprocessing a single
@@ -280,8 +284,9 @@ newer-hardware TODO.
 
 ## Using the GUI
 
-The window has a collapsible icon rail on the left (Photo, Video, Settings,
-About), a toolbar with the open/paste actions, the identity, quality, Studio and
+The window has a collapsible icon rail on the left (Photo, Video, Faces,
+Settings, About), a toolbar with the open/paste actions, the identity, quality,
+Studio and
 output panel, the canvas, and the detected-face list, history and statistics on
 the right.
 
@@ -293,10 +298,12 @@ the right.
    and *Clear all*; right-click the canvas for *Paste target*, *Open target...*,
    *Reset View / Fit*, *1:1 Pixel View* and *Clear Canvas*.
 2. **Identity library.** Each added image contributes one thumbnail per face it
-   contains, labelled `<file> #<n>`. Click a thumbnail to make it the default
-   for every face without an explicit choice; the label under the row names the
-   current default. Thumbnails have no context menu; use `Clear` to empty the
-   library.
+   contains, labelled after the source file. The library is persistent: entries
+   are stored under the Faces folder (see *Folder defaults*) and reloaded on
+   startup. Click a thumbnail to make it the default for every face without an
+   explicit choice; the label under the row names the current default. Use
+   `Clear` to empty the library, or open the **Faces** page to edit names,
+   groups and other metadata.
 3. **Quality.** Choose the face restoration (`None`, `GFPGAN 1.4`) and an
    optional frame *Upscale* (`Off`, `2x`, `4x`, or the `1080p`/`1440p`/`4K`
    presets offered for 16:9 inputs). *Match input grain* re-applies the original
@@ -308,9 +315,11 @@ the right.
    sessions after every job.
 4. **Faces.** Detection runs automatically after loading. `All` / `None` toggle
    every face. Each row has a thumbnail, a `Mouth` checkbox and a `Face`
-   dropdown listing `Default`, the identity library and `Skip face` (which keeps
-   the original pixels). Clicking a row toggles the swap; changing the dropdown
-   reprocesses only that face. Skipped faces are drawn with a grey box.
+   picker button listing `Default`, the identity library and `Skip face` (which
+   keeps the original pixels) with type-ahead search. Clicking a row toggles the
+   swap; choosing a different identity reprocesses only that face. Right-click a
+   row to add the detected face to the library. Skipped faces are drawn with a
+   grey box.
 5. **Canvas.** Wheel zooms around the cursor, middle-drag pans, `Fit` and `1:1`
    reset the view. The `Overlay` checkbox hides the boxes and numbered tags, and
    `Original` switches between the composed result and the untouched input
@@ -388,13 +397,17 @@ and a link to `https://github.com/vhanla/faceforge`.
 | Models | `models` (relative to the working directory) | `det_10g.onnx`, `w600k_r50.onnx`, `inswapper_128.onnx`, the enhancers and `emap.bin` |
 | Temp | empty | video analysis/processed-frame caches and the audio-mux intermediate. Empty means `<video folder>/.faceforge.cache` |
 | Exports | empty | default save/export folder. Empty means next to the input |
+| Faces | `faces` next to the settings file | JSON index and PNG crops for the persistent identity library |
 
 Models is editable in Settings. Set Temp and Exports in the settings file or
 with `--temp-dir` / `--export-dir`. With a configured Temp folder every clip
 gets its own `<temp>/<stem>-<hash>.faceforge.cache`, so caches from different
 clips never collide and can be deleted independently. Photo results are named
 `<stem>_faceforge.png`; exported videos are `<stem>_faceforge.mp4`. An explicit
-`Save as...` path or `--save` overrides the photo default.
+`Save as...` path or `--save` overrides the photo default. Each native file
+ dialog remembers its own last folder (`target_dir`, `video_dir`, `identity_dir`,
+ `output_dir`, `export_dir`) in the settings file, so it reopens where you left
+ it; `faces_dir` relocates the persistent face library.
 
 ### Configuration file
 

@@ -8,6 +8,22 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Added
+
+- Persistent face library behind the new **Faces** page: reusable identities
+  with name, character, group/subgroup, expression, tags and favorite flag,
+  stored as a JSON index plus PNG crops under a `faces/` folder and loaded on
+  startup.
+- Searchable identity picker (type-ahead over the whole library) for photo and
+  video face assignments, replacing the old dropdown.
+- Right-click a detected face to add it to the library.
+- Video projects record the face-library order they were saved with, so face
+  assignments resolve to the same entries across sessions.
+- Each file dialog remembers its own last folder, persisted in the settings.
+- Quit confirmation when a job is running or the video project has unsaved
+  changes; `Ctrl+Q`, the titlebar Close button and the window manager invoke it,
+  while `Esc` only closes dialogs or stops playback.
+
 ### Changed
 
 - `main` ships the native C++ UI (AMUIE widgets over GLFW/OpenGL); the Zig +
