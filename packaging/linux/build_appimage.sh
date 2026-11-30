@@ -76,7 +76,10 @@ rm -f "$APPDIR/AppRun"
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
-export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+# Do not export LD_LIBRARY_PATH here: the executable and every bundled
+# library carry an $ORIGIN rpath. Leaking the AppDir libs into child
+# processes (zenity/kdialog for the file dialogs) breaks them against
+# the host libraries.
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/faceforge"
 mkdir -p "$DATA" 2>/dev/null || true
 cd "$DATA" 2>/dev/null || cd "$HOME"
