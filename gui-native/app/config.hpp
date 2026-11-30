@@ -17,6 +17,15 @@ struct Values {
     std::string models_dir = "models";
     std::string temp_dir;
     std::string export_dir;
+    // Last folder used by each native file chooser, so a dialog reopens where
+    // the user left it instead of sharing one global folder.
+    std::string target_dir;
+    std::string video_dir;
+    std::string identity_dir;
+    std::string output_dir;
+    // Directory of the persistent face library (Faces page); empty means the
+    // default "faces" folder next to this settings file.
+    std::string faces_dir;
     bool unload_after_run = false;
     bool check_updates = true;
     // Translucent, compositor-blurred window (acrylic). Only read at startup,

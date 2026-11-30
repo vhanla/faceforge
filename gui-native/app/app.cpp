@@ -125,6 +125,11 @@ void App::saveConfig() {
     settings.models_dir = model_dir;
     settings.temp_dir = temp_dir;
     settings.export_dir = export_dir;
+    settings.target_dir = target_dir;
+    settings.video_dir = video_dir;
+    settings.identity_dir = identity_dir;
+    settings.output_dir = output_dir;
+    settings.faces_dir = faces_dir;
     settings.unload_after_run = unload_after_run;
     settings.check_updates = check_updates;
     settings.acrylic = acrylic;

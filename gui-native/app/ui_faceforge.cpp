@@ -45,6 +45,96 @@ char* arena_fmt(Arena* a, const char* fmt, ...) {
 }
 
 
+// ---- file chooser folders --------------------------------------------------
+// Each native file dialog keeps its own last folder (persisted with the
+// settings) so, for example, adding identities does not reopen in the folder
+// last used for a video or a target. The platform choosers only take an initial
+// path, so the app has to remember this itself.
+
+std::string file_name(const std::string& path) {
+    const size_t idx = path.find_last_of("/\\");
+    return idx == std::string::npos ? path : path.substr(idx + 1);
+}
+
+// Start folder for an open chooser: the folder remembered for that dialog, or
+// the folder of the current value. A trailing separator marks it as a folder
+// for the platform chooser (Windows needs it; GTK/Qt accept it too). An empty
+// result makes the chooser use its own default.
+std::string chooser_start(const std::string& remembered, const std::string& value) {
+    const std::string dir = !remembered.empty() ? remembered : config::dirName(value);
+    if (dir.empty()) return "";
+    if (dir.back() == '/' || dir.back() == '\\') return dir;
+    return dir + config::separator();
+}
+
+// Start for a save chooser: the remembered folder plus a file name, keeping the
+// current name when there is one.
+std::string save_start(const std::string& remembered, const std::string& current,
+                       const char* fallback_name) {
+    std::string name = file_name(current);
+    if (name.empty()) name = fallback_name;
+    if (!remembered.empty()) return config::join(remembered, name);
+    return current.empty() ? std::string(fallback_name) : current;
+}
+
+// Store the folder of a just-picked file for its chooser.
+void remember_folder(std::string& dir, const std::string& chosen) {
+    const std::string d = config::dirName(chosen);
+    if (!d.empty()) dir = d;
+}
+
+void choose_identity_file(app::App* app) {
+    if (!app) return;
+    const std::string start = chooser_start(app->identity_dir, "");
+    const std::string p = platform::open_file_dialog(
+        "Add identity image", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", start.c_str());
+    if (p.empty()) return;
+    remember_folder(app->identity_dir, p);
+    app->markConfigDirty();
+    app->addIdentityFile(p);
+}
+
+void choose_target_file(app::App* app, UIState* state) {
+    if (!app) return;
+    const std::string start = chooser_start(app->target_dir, app->target_path);
+    const std::string p = platform::open_file_dialog(
+        "Open target image", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", start.c_str());
+    if (p.empty()) return;
+    remember_folder(app->target_dir, p);
+    app->markConfigDirty();
+    app->openTarget(p);
+    state->sync_output_path = true;
+}
+
+void choose_video_file(app::App* app, UIState* state) {
+    app::Video* v = state->video;
+    if (!app || !v) return;
+    const std::string start = chooser_start(app->video_dir, state->video_path);
+    const std::string p = platform::open_file_dialog(
+        "Open video", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpg *.mpeg", start.c_str());
+    if (p.empty()) return;
+    remember_folder(app->video_dir, p);
+    app->markConfigDirty();
+    v->openPath(p);
+    std::snprintf(state->video_path, sizeof(state->video_path), "%s", p.c_str());
+}
+
+void choose_output_file(app::App* app, UIState* state, bool save_now) {
+    if (!app) return;
+    const std::string start = save_start(app->output_dir, state->output_path, "output.png");
+    const std::string p = platform::save_file_dialog(
+        save_now ? "Save result image" : "Choose output file",
+        "*.png *.jpg *.jpeg *.webp *.bmp", start.c_str(), "output.png");
+    if (p.empty()) return;
+    remember_folder(app->output_dir, p);
+    app->markConfigDirty();
+    std::snprintf(state->output_path, sizeof(state->output_path), "%s", p.c_str());
+    app->save_path = p;
+    app->save_explicit = true;
+    if (save_now) app->saveResult(p);
+}
+
+
 // Icon codepoints baked by tools/gen_assets.py.
 enum Icon : uint32_t {
     ICON_USER = 0xE001,
@@ -331,41 +421,21 @@ void toolbar(Arena* a, UIContext* ctx, UIState* state, float rail_w) {
         if (toolbar_text_button(a, ctx, r, labels[i])) {
             if (!app) {
             } else if (video) {
-                app::Video* v = state->video;
                 if (i == 0) {
-                    const std::string p = platform::open_file_dialog(
-                        "Open video", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpg *.mpeg",
-                        state->video_path);
-                    if (!p.empty() && v) {
-                        v->openPath(p);
-                        std::snprintf(state->video_path, sizeof(state->video_path), "%s", p.c_str());
-                    }
+                    choose_video_file(app, state);
                 } else if (i == 1) {
                     state->paste_request = 3;
                 } else if (i == 2) {
-                    const std::string p = platform::open_file_dialog(
-                        "Add identity image",
-                        "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", "");
-                    if (!p.empty()) app->addIdentityFile(p);
+                    choose_identity_file(app);
                 } else {
                     state->paste_request = 2;
                 }
             } else if (i == 0) {
-                const std::string p = platform::open_file_dialog(
-                    "Open target image",
-                    "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff",
-                    app->target_path.c_str());
-                if (!p.empty()) {
-                    app->openTarget(p);
-                    state->sync_output_path = true;
-                }
+                choose_target_file(app, state);
             } else if (i == 1) {
                 state->paste_request = 1;
             } else if (i == 2) {
-                const std::string p = platform::open_file_dialog(
-                    "Add identity image",
-                    "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", "");
-                if (!p.empty()) app->addIdentityFile(p);
+                choose_identity_file(app);
             } else {
                 state->paste_request = 2;
             }
@@ -468,9 +538,7 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     const int ident_pick = ui_context_menu(a, ctx, ident_menu_id, kIdentMenuItems, 4, &t);
     if (app) {
         if (ident_pick == 0) {
-            const std::string p = platform::open_file_dialog(
-                "Add identity image", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", "");
-            if (!p.empty()) app->addIdentityFile(p);
+            choose_identity_file(app);
         } else if (ident_pick == 1) {
             state->paste_request = 2;
         } else if (ident_pick == 3) {
@@ -481,9 +549,7 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     if (ui_button_icon_text(a, ctx, Rect{x + 21.0f, oy + 100.0f, 133.0f, 42.0f}, ICON_PLUS, "Add...",
                             t.accent_dim, 8.0f, 18.0f, 14.0f, true)) {
         if (app) {
-            const std::string p = platform::open_file_dialog(
-                "Add identity image", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff", "");
-            if (!p.empty()) app->addIdentityFile(p);
+            choose_identity_file(app);
         }
     }
     if (ui_button_icon_text(a, ctx, Rect{x + 163.0f, oy + 100.0f, 103.0f, 42.0f}, ICON_TRASH, "Clear",
@@ -763,29 +829,14 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     const Rect fld_r{x + 234.0f, oy2 + 26.0f, 32.0f, 32.0f};
     if (ui_icon_button(a, ctx, fld_r, ICON_FOLDER_FILLED, t.text, t.bg_control_hover, 6.0f, 20.0f)) {
         if (app) {
-            const std::string p = platform::save_file_dialog(
-                "Choose output file", "*.png *.jpg *.jpeg *.webp *.bmp",
-                state->output_path, "output.png");
-            if (!p.empty()) {
-                std::snprintf(state->output_path, sizeof(state->output_path), "%s", p.c_str());
-                app->save_path = p;
-                app->save_explicit = true;
-            }
+            choose_output_file(app, state, false);
         }
     }
 
     if (ui_button_icon_text(a, ctx, Rect{x + 21.0f, oy2 + 69.0f, 141.0f, 37.0f}, ICON_SAVE, "Save as...",
                             t.bg_control, 7.0f, 18.0f, 14.0f, true, tone_control_text(t))) {
         if (app) {
-            const std::string p = platform::save_file_dialog(
-                "Save result image", "*.png *.jpg *.jpeg *.webp *.bmp",
-                state->output_path, "output.png");
-            if (!p.empty()) {
-                std::snprintf(state->output_path, sizeof(state->output_path), "%s", p.c_str());
-                app->save_path = p;
-                app->save_explicit = true;
-                app->saveResult(p);
-            }
+            choose_output_file(app, state, true);
         }
     }
     if (ui_button_icon_text(a, ctx, Rect{x + 173.0f, oy2 + 69.0f, 93.0f, 37.0f}, ICON_COPY, "Copy",
@@ -893,13 +944,7 @@ void photo_center_panel(Arena* a, UIContext* ctx, UIState* state, const Layout& 
             state->paste_request = 1;
         } else if (menu_pick == 1) {
             if (app) {
-                const std::string p = platform::open_file_dialog(
-                    "Open target image", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff",
-                    app->target_path.c_str());
-                if (!p.empty()) {
-                    app->openTarget(p);
-                    state->sync_output_path = true;
-                }
+                choose_target_file(app, state);
             }
         } else if (menu_pick == 3) {
             state->fit = true;
@@ -1398,12 +1443,7 @@ void video_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
         ui_text(a, ctx, x + 21.0f, view_y + 79.0f, "Open a clip to begin.", t.text_dim, 13.0f);
         if (ui_button_icon_text(a, ctx, Rect{x + 21.0f, view_y + 108.0f, 180.0f, 40.0f}, ICON_PLAY_FILLED,
                                 "Open video...", t.accent_dim, 8.0f, 18.0f, 14.0f, true)) {
-            const std::string p = platform::open_file_dialog(
-                "Open video", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpg *.mpeg", "");
-            if (!p.empty() && v) {
-                v->openPath(p);
-                std::snprintf(state->video_path, sizeof(state->video_path), "%s", p.c_str());
-            }
+            choose_video_file(app, state);
         }
         ui_text(a, ctx, x + 21.0f, view_y + 170.0f, "Tip: drop a video anywhere in the window.",
                 t.text_dim, 12.0f);
@@ -2329,15 +2369,29 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
         if (ui_button_icon_text(a, ctx, Rect{rx + 12.0f, cur_y, b2, 34.0f}, 0, "Export range",
                                 t.bg_control, 6.0f, 0.0f, 13.0f, true, tone_control_text(t))) {
             const std::string def = video_stem(v->name()) + "_faceforge.mp4";
-            const std::string p = platform::save_file_dialog("Export range", "*.mp4", def.c_str(), def.c_str());
-            if (!p.empty()) v->startExportTo(p, v->in_frame, v->out_frame, v->export_audio, v->export_chunks);
+            const std::string start = save_start(app ? app->export_dir : std::string(), "", def.c_str());
+            const std::string p = platform::save_file_dialog("Export range", "*.mp4", start.c_str(), def.c_str());
+            if (!p.empty()) {
+                if (app) {
+                    remember_folder(app->export_dir, p);
+                    app->markConfigDirty();
+                }
+                v->startExportTo(p, v->in_frame, v->out_frame, v->export_audio, v->export_chunks);
+            }
         }
         if (ui_button_icon_text(a, ctx, Rect{rx + 16.0f + b2, cur_y, b2, 34.0f}, 0, "Export all",
                                 t.bg_control, 6.0f, 0.0f, 13.0f, true, tone_control_text(t))) {
             const int64_t last = v->info().frames > 0 ? v->info().frames - 1 : v->out_frame;
             const std::string def = video_stem(v->name()) + "_faceforge.mp4";
-            const std::string p = platform::save_file_dialog("Export all", "*.mp4", def.c_str(), def.c_str());
-            if (!p.empty()) v->startExportTo(p, 0, last, v->export_audio, v->export_chunks);
+            const std::string start = save_start(app ? app->export_dir : std::string(), "", def.c_str());
+            const std::string p = platform::save_file_dialog("Export all", "*.mp4", start.c_str(), def.c_str());
+            if (!p.empty()) {
+                if (app) {
+                    remember_folder(app->export_dir, p);
+                    app->markConfigDirty();
+                }
+                v->startExportTo(p, 0, last, v->export_audio, v->export_chunks);
+            }
         }
     }
     cur_y += 40.0f;

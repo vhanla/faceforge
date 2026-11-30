@@ -187,6 +187,11 @@ bool load(const std::string& path, Values& out) {
     if (const std::string* p = str("models_dir")) out.models_dir = *p;
     if (const std::string* p = str("temp_dir")) out.temp_dir = *p;
     if (const std::string* p = str("export_dir")) out.export_dir = *p;
+    if (const std::string* p = str("target_dir")) out.target_dir = *p;
+    if (const std::string* p = str("video_dir")) out.video_dir = *p;
+    if (const std::string* p = str("identity_dir")) out.identity_dir = *p;
+    if (const std::string* p = str("output_dir")) out.output_dir = *p;
+    if (const std::string* p = str("faces_dir")) out.faces_dir = *p;
     if (const bool* b = boolean("unload_after_run")) out.unload_after_run = *b;
     if (const bool* b = boolean("check_updates")) out.check_updates = *b;
     if (const bool* b = boolean("acrylic")) out.acrylic = *b;
@@ -211,6 +216,11 @@ bool save(const std::string& path, const Values& v) {
     o << "  \"models_dir\": \"" << escape(v.models_dir) << "\",\n";
     o << "  \"temp_dir\": \"" << escape(v.temp_dir) << "\",\n";
     o << "  \"export_dir\": \"" << escape(v.export_dir) << "\",\n";
+    o << "  \"target_dir\": \"" << escape(v.target_dir) << "\",\n";
+    o << "  \"video_dir\": \"" << escape(v.video_dir) << "\",\n";
+    o << "  \"identity_dir\": \"" << escape(v.identity_dir) << "\",\n";
+    o << "  \"output_dir\": \"" << escape(v.output_dir) << "\",\n";
+    o << "  \"faces_dir\": \"" << escape(v.faces_dir) << "\",\n";
     o << "  \"unload_after_run\": " << (v.unload_after_run ? "true" : "false") << ",\n";
     o << "  \"check_updates\": " << (v.check_updates ? "true" : "false") << ",\n";
     o << "  \"acrylic\": " << (v.acrylic ? "true" : "false") << ",\n";

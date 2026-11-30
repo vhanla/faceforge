@@ -136,6 +136,14 @@ struct App {
     std::string model_dir = "models";
     std::string temp_dir;
     std::string export_dir;
+    // Persisted "last folder" per chooser (mirrors config::Values).
+    std::string target_dir;
+    std::string video_dir;
+    std::string identity_dir;
+    std::string output_dir;
+    // Directory of the persistent face library (Faces page). Defaults to a
+    // "faces" folder next to the settings file when empty.
+    std::string faces_dir;
     std::string target_path;
     std::string source_path;
     std::string save_path;
