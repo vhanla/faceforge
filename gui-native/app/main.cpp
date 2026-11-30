@@ -546,6 +546,9 @@ int main(int argc, char** argv) {
 
     // Video mode: the autotest owns opening (+ analysis/export/playback), a
     // path from the CLI or FACEFORGE_VIDEO opens the workspace directly.
+    // Test hook: open the face library directly (no photo E2E driver exists).
+    if (std::getenv("FACEFORGE_FACES")) state->mode = AppMode::Faces;
+
     if (const char* p = std::getenv("FACEFORGE_VIDEOTEST")) {
         state->mode = AppMode::Video;
         video->setAutotest(p);
@@ -581,6 +584,7 @@ int main(int argc, char** argv) {
     bool prev_o_down = false;
     bool prev_c_down = false;
     bool prev_v_down = false;
+    bool prev_q_down = false;
     double prev_time = platform::time_seconds();
     double ui_ms_total = 0.0;
     int ui_frames = 0;
@@ -596,20 +600,36 @@ int main(int argc, char** argv) {
     float drag_out_x = 0.0f;
     float drag_out_y = 0.0f;
 
-    while (!platform::should_close(window)) {
+    // Quit flow. Escape no longer closes the app: Ctrl+Q, the titlebar Close
+    // button and the window manager request a quit, which is confirmed when a
+    // job is running or the video project has unsaved changes.
+    bool prev_wm_close = false;
+    bool quit_pending = false;
+
+    while (true) {
         platform::poll_events();
         platform::feed_ui_input(window, &ui);
 
+        // A window-manager close (Alt+F4) sets the flag once; treat it as a
+        // quit request so it can be confirmed too.
+        const bool wm_close = platform::should_close(window);
+        if (wm_close && !prev_wm_close) quit_pending = true;
+        prev_wm_close = wm_close;
+
         const bool esc_down = platform::key_pressed(window, platform::Key::Escape);
         if (esc_down && !prev_esc_down) {
-            if (ui.active_popup_id != 0) {
+            if (state->picker_mode != 0) {
+                state->picker_mode = 0;
+            } else if (ui.active_popup_id != 0) {
                 ui.active_popup_id = 0;
                 ui.active_popup_rect = Rect{};
-            } else if (state->show_settings || state->show_about) {
+            } else if (state->show_settings || state->show_about || state->show_quit_modal) {
                 state->show_settings = false;
                 state->show_about = false;
-            } else {
-                platform::set_should_close(window);
+                state->show_quit_modal = false;
+                state->quit_confirmed = false;
+            } else if (video->playing()) {
+                video->stopPlayback();
             }
         }
         prev_esc_down = esc_down;
@@ -638,6 +658,9 @@ int main(int argc, char** argv) {
         // Ctrl+C copies the result image, Ctrl+V requests an image paste.
         const bool c_hit = edge(GLFW_KEY_C, prev_c_down);
         const bool v_hit = edge(GLFW_KEY_V, prev_v_down);
+        // Ctrl+Q quits (through the confirmation); Escape must not.
+        const bool q_hit = edge(GLFW_KEY_Q, prev_q_down);
+        if (q_hit && ui.input.key_ctrl) quit_pending = true;
         if (ui.input.focused_id == 0 && ui.input.key_ctrl) {
             if (c_hit && state->mode == AppMode::Photo) {
                 app->copyResult();
@@ -870,8 +893,30 @@ int main(int argc, char** argv) {
         switch (state->window_action) {
             case WindowAction::Minimize: platform::minimize(window); break;
             case WindowAction::Maximize: platform::toggle_maximize(window); break;
-            case WindowAction::Close: platform::set_should_close(window); break;
+            case WindowAction::Close: quit_pending = true; break;
             case WindowAction::None: break;
+        }
+
+        // Confirmed from the quit dialog: leave now.
+        if (state->quit_confirmed) {
+            platform::set_should_close(window);
+            break;
+        }
+        // Exit directly when nothing is at risk; otherwise open the confirmation
+        // dialog. Autotest stays headless.
+        if (quit_pending) {
+            quit_pending = false;
+            const bool has_job = app->busy() || video->active();
+            const bool has_unsaved = video->projectDirty();
+            if (test_mode || (!has_job && !has_unsaved)) {
+                platform::set_should_close(window);
+                break;
+            }
+            state->show_settings = false;
+            state->show_about = false;
+            state->show_quit_modal = true;
+            state->quit_has_job = has_job;
+            state->quit_has_unsaved = has_unsaved;
         }
         platform::drag_update(window,
             state->header_drag && mouse_down && state->window_action == WindowAction::None);

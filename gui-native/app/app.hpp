@@ -12,6 +12,7 @@
 // copy that is safe to read at any time.
 
 #include "config.hpp"
+#include "faces_db.hpp"
 #include "ff.hpp"
 
 #include <algorithm>
@@ -26,7 +27,7 @@
 namespace app {
 
 constexpr int kMaxFaces = 32;
-constexpr int kMaxIdentities = 48;
+constexpr int kMaxIdentities = 256;
 constexpr int kHistoryCap = 16;
 constexpr float kPreviewLongSide = 640.0f;
 constexpr int kPatchLevels = 2;
@@ -117,6 +118,7 @@ struct IdentitiesSnapshot {
 struct PendingIdentity {
     ff::Image img;
     std::string label;
+    std::string source; // original path, for the persisted library entry
 };
 
 struct App {
@@ -253,10 +255,35 @@ struct App {
     // clipboard). `label` is used for status/paths when not empty.
     void openTargetImage(ff::Image&& img, const std::string& label);
     void addIdentityFile(const std::string& path);
-    void addIdentityImage(ff::Image&& img, const std::string& label);
+    void addIdentityImage(ff::Image&& img, const std::string& label,
+                          const std::string& source = std::string());
+    // Promotes a detected face (by index into the current snapshot) to the
+    // persistent face library by scanning a padded crop of the base image. The
+    // new entry is appended to the active library and the database.
+    void addDetectedFaceAsIdentity(int faceIndex, const std::string& name);
     void removeIdentity(int index);
     void clearIdentities();
     void selectDefaultIdentity(int index);
+
+    // ---- persistent face library (Faces page) ----
+    FaceDb& faceDb() { return face_db_; }
+    const FaceDb& faceDb() const { return face_db_; }
+    // Metadata of the active library entry at "index" (id empty when out of
+    // range). Read instead of touching the DB vector directly.
+    FaceEntry faceMeta(int index) const;
+    // Updates the metadata of the active entry at "index", persists it and
+    // follows the identity label. Returns false when the index is invalid.
+    bool setFaceMeta(int index, const FaceEntry& meta);
+    // Stable library id for the active entry at "index", or "" when invalid.
+    std::string identityIdAt(int index) const;
+    // Active-library index for a stable id, or -1. Used to restore the video
+    // project's face references across sessions.
+    int identityIndexById(const std::string& id) const;
+    // Reorders the active library so index i maps to ids[i], preserving the
+    // integer face ids stored in a video project. Missing ids become empty
+    // placeholder slots so later indices stay valid; unreferenced faces are
+    // appended at the end.
+    void reorderIdentities(const std::vector<std::string>& ids);
 
     void processAll();
     void processOne(int index);
@@ -474,6 +501,15 @@ private:
     // Pending identity images queued from the UI thread.
     std::vector<PendingIdentity> pending_identities_;
     std::mutex pending_mu_;
+
+    // Persistent face library and the active-index -> stable-id map. The worker
+    // queues new entries in pending_faces_ (under ident_mu_) and the UI thread
+    // drains them into face_db_ in persistPendingFaces().
+    FaceDb face_db_;
+    std::vector<std::string> identity_ids_;
+    std::vector<FaceEntry> pending_faces_;
+    void loadIdentitiesFromDb();
+    void persistPendingFaces();
 
     // Guards faces/patches/flags against the UI's snapshot/toggles.
     mutable std::mutex mu_;

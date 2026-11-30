@@ -343,13 +343,14 @@ the right.
    launch). It also shows the active engine and saves the config when you press
    *Done*. The enhancer, mouth restoration, fast preview and canvas overlay
    stay in the workspace panel where they are used. `About` shows the tagline,
-   the native UI/core notes and the repository URL. `Esc` closes either dialog
-   (and quits when no dialog is open).
+   the native UI/core notes and the repository URL. `Esc` closes an open
+   dialog or stops video playback; it never quits.
 
-Shortcuts: `F2` toggles the light/dark theme, `Ctrl+C` copies the result in
-Photo mode, `Ctrl+V` pastes an image, and the video workspace adds `Space`,
-the arrow keys, `Home`/`End` and `I`/`O` (see the video section). Text fields
-support the usual `Ctrl+A`/`C`/`V`/`X`.
+Shortcuts: `Ctrl+Q` quits (with a confirmation dialog when a job is running or
+the video project has unsaved changes), `F2` toggles the light/dark theme,
+`Ctrl+C` copies the result in Photo mode, `Ctrl+V` pastes an image, and the
+video workspace adds `Space`, the arrow keys, `Home`/`End` and `I`/`O` (see the
+video section). Text fields support the usual `Ctrl+A`/`C`/`V`/`X`.
 
 ![Settings panel](docs/settings.png)
 ![About panel](docs/about.png)

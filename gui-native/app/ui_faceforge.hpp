@@ -27,7 +27,7 @@ class Video;
 }
 
 enum class WindowAction { None, Minimize, Maximize, Close };
-enum class AppMode { Photo, Video };
+enum class AppMode { Photo, Video, Faces };
 
 struct UIState {
     app::App* app = nullptr;
@@ -82,9 +82,43 @@ struct UIState {
     int vid_res_tex_h = 0;
     uint64_t vid_face_tex[8] = {};
 
+    // ---- Faces page (persistent face library manager) ----
+    // Backing data is rebuilt once per frame from app::App::faceMeta; the panel
+    // functions read this vector instead of hitting the DB per lookup.
+    std::vector<app::FaceEntry> faces_items;
+    int faces_sel = -1;               // selected library index, or -1
+    int faces_sel_seen = -2;          // reload the editor when the selection changes
+    char faces_search[96] = "";       // fuzzy filter text
+    int faces_group_filter = -1;      // -1 = all groups, else index into group list
+    std::vector<std::string> faces_groups;
+    // Searchable identity picker. picker_mode: 0 closed, 1 photo face row,
+    // 2 video face row, 3 default identity. picker_face is the row index.
+    int picker_mode = 0;
+    int picker_face = -1;
+    char picker_search[96] = "";
+
+    // Detected-face context menu (photo right sidebar): which row was
+    // right-clicked, or -1.
+    int faces_ctx_row = -1;
+
+    // Editor buffers, copied from the selected entry.
+    char face_name[64] = "";
+    char face_character[64] = "";
+    char face_group[64] = "";
+    char face_subgroup[64] = "";
+    char face_expression[64] = "";
+    char face_tags[128] = "";
+
     // Dialogs / Modals
     bool show_settings = false;
     bool show_about = false;
+    // Quit confirmation (Ctrl+Q, titlebar Close or window-manager close). The
+    // entry point decides whether to prompt and fills the reason flags; the
+    // screen draws the dialog and records the choice.
+    bool show_quit_modal = false;
+    bool quit_has_job = false;
+    bool quit_has_unsaved = false;
+    bool quit_confirmed = false;
 
     WindowAction window_action = WindowAction::None;
     bool header_drag = false;

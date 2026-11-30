@@ -112,11 +112,27 @@ void App::loadConfig(const std::string& path) {
     if (!settings.models_dir.empty()) model_dir = settings.models_dir;
     temp_dir = settings.temp_dir;
     export_dir = settings.export_dir;
+    target_dir = settings.target_dir;
+    video_dir = settings.video_dir;
+    identity_dir = settings.identity_dir;
+    output_dir = settings.output_dir;
     unload_after_run = settings.unload_after_run;
     check_updates = settings.check_updates;
     acrylic = settings.acrylic;
     update_interval_hours = settings.update_interval_hours;
     last_update_check = settings.last_update_check;
+
+    // Face library: explicit settings path, else "faces" next to the settings
+    // file. Loading only needs the embeddings/crops on disk, not the engine.
+    faces_dir = settings.faces_dir;
+    if (faces_dir.empty() && !path.empty()) {
+        faces_dir = config::join(config::dirName(path), "faces");
+    }
+    if (!faces_dir.empty()) {
+        face_db_.setDir(faces_dir);
+        face_db_.load();
+        loadIdentitiesFromDb();
+    }
 }
 
 void App::saveConfig() {
@@ -208,28 +224,64 @@ void App::addIdentityFile(const std::string& path) {
         return;
     }
     const std::string name = baseName(path);
-    addIdentityImage(std::move(img), name);
+    addIdentityImage(std::move(img), name, path);
     setStatus("Adding identity - " + name, false);
 }
 
-void App::addIdentityImage(ff::Image&& img, const std::string& label) {
+void App::addIdentityImage(ff::Image&& img, const std::string& label,
+                           const std::string& source) {
     {
         std::lock_guard<std::mutex> lk(pending_mu_);
         PendingIdentity p;
         p.img = std::move(img);
         p.label = label;
+        p.source = source;
         pending_identities_.push_back(std::move(p));
     }
     if (!busy()) spawnJob(JobKind::AddIdentity, -1);
 }
 
+void App::addDetectedFaceAsIdentity(int faceIndex, const std::string& name) {
+    ff::Image crop;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (faceIndex < 0 || faceIndex >= face_count || !base.valid()) return;
+        const float* b = faces[faceIndex].bbox;
+        const float w = std::max(1.0f, b[2] - b[0]);
+        const float h = std::max(1.0f, b[3] - b[1]);
+        const float cx = (b[0] + b[2]) * 0.5f;
+        const float cy = (b[1] + b[3]) * 0.5f;
+        const float side = std::max(w, h) * 1.6f;
+        const float W = static_cast<float>(base.width);
+        const float H = static_cast<float>(base.height);
+        const int32_t x0 = static_cast<int32_t>(std::clamp(cx - side * 0.5f, 0.0f, W - 1.0f));
+        const int32_t y0 = static_cast<int32_t>(std::clamp(cy - side * 0.5f, 0.0f, H - 1.0f));
+        const int32_t x1 = static_cast<int32_t>(std::clamp(cx + side * 0.5f, 1.0f, W));
+        const int32_t y1 = static_cast<int32_t>(std::clamp(cy + side * 0.5f, 1.0f, H));
+        const int32_t rw = std::max(1, x1 - x0);
+        const int32_t rh = std::max(1, y1 - y0);
+        // Scan at up to 256 px so the engine's detector has enough detail.
+        crop = base.resizeRegion(x0, y0, rw, rh, std::min(256, rw), std::min(256, rh));
+    }
+    if (!crop.valid()) return;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "Face %d", faceIndex + 1);
+    addIdentityImage(std::move(crop), name.empty() ? std::string(buf) : name);
+}
+
 void App::removeIdentity(int index) {
     if (busy()) return;
     if (index < 0 || index >= static_cast<int>(identities.size())) return;
+    std::string id;
     {
         std::lock_guard<std::mutex> lk(ident_mu_);
         identities.erase(identities.begin() + index);
+        if (index < static_cast<int>(identity_ids_.size())) {
+            id = identity_ids_[static_cast<size_t>(index)];
+            identity_ids_.erase(identity_ids_.begin() + index);
+        }
     }
+    if (!id.empty()) face_db_.remove(id);
     if (default_identity >= static_cast<int>(identities.size())) default_identity = 0;
     identity_gen++;
     spawnJob(JobKind::ProcessAll, -1);
@@ -240,6 +292,7 @@ void App::clearIdentities() {
     {
         std::lock_guard<std::mutex> lk(ident_mu_);
         identities.clear();
+        identity_ids_.clear();
     }
     default_identity = 0;
     identity_gen++;
@@ -947,6 +1000,148 @@ int App::defaultIdentity() const {
     return default_identity;
 }
 
+// ---- persistent face library ------------------------------------------------
+
+void App::loadIdentitiesFromDb() {
+    std::lock_guard<std::mutex> lk(ident_mu_);
+    identities.clear();
+    identity_ids_.clear();
+    auto& es = face_db_.entriesMutable();
+    const int n = std::min(static_cast<int>(es.size()), kMaxIdentities);
+    for (int i = 0; i < n; ++i) {
+        FaceEntry& e = es[static_cast<size_t>(i)];
+        Identity id;
+        std::memcpy(id.embedding, e.embedding, sizeof(id.embedding));
+        id.thumb.img = std::move(e.thumb); // claim the crop for the UI
+        id.thumb.dirty = true;
+        id.label = e.name.empty() ? e.id : e.name;
+        identities.push_back(std::move(id));
+        identity_ids_.push_back(e.id);
+    }
+    default_identity = 0;
+    identity_gen++;
+}
+
+void App::persistPendingFaces() {
+    std::vector<FaceEntry> batch;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (pending_faces_.empty()) return;
+        batch.swap(pending_faces_);
+    }
+    for (FaceEntry& fe : batch) {
+        const std::string id = face_db_.add(std::move(fe));
+        // Keep the id list aligned with identities even when the write fails,
+        // so active indices stay valid.
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        identity_ids_.push_back(id);
+    }
+}
+
+FaceEntry App::faceMeta(int index) const {
+    FaceEntry out;
+    std::string id;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (index < 0 || index >= static_cast<int>(identity_ids_.size())) return out;
+        id = identity_ids_[static_cast<size_t>(index)];
+    }
+    const FaceEntry* e = face_db_.byId(id);
+    if (!e) return out;
+    out.id = e->id;
+    out.name = e->name;
+    out.character = e->character;
+    out.group = e->group;
+    out.subgroup = e->subgroup;
+    out.expression = e->expression;
+    out.tags = e->tags;
+    out.source = e->source;
+    out.favorite = e->favorite;
+    out.seq = e->seq;
+    return out;
+}
+
+bool App::setFaceMeta(int index, const FaceEntry& meta) {
+    std::string id;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (index < 0 || index >= static_cast<int>(identity_ids_.size())) return false;
+        id = identity_ids_[static_cast<size_t>(index)];
+    }
+    if (id.empty()) return false;
+    FaceEntry e;
+    e.id = id;
+    e.name = meta.name;
+    e.character = meta.character;
+    e.group = meta.group;
+    e.subgroup = meta.subgroup;
+    e.expression = meta.expression;
+    e.tags = meta.tags;
+    e.source = meta.source;
+    e.favorite = meta.favorite;
+    const bool ok = face_db_.update(e);
+    if (ok) {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (index < static_cast<int>(identities.size())) {
+            identities[static_cast<size_t>(index)].label = meta.name.empty() ? id : meta.name;
+        }
+    }
+    return ok;
+}
+
+std::string App::identityIdAt(int index) const {
+    std::lock_guard<std::mutex> lk(ident_mu_);
+    if (index < 0 || index >= static_cast<int>(identity_ids_.size())) return std::string();
+    return identity_ids_[static_cast<size_t>(index)];
+}
+
+int App::identityIndexById(const std::string& id) const {
+    if (id.empty()) return -1;
+    std::lock_guard<std::mutex> lk(ident_mu_);
+    for (size_t i = 0; i < identity_ids_.size(); ++i) {
+        if (identity_ids_[i] == id) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void App::reorderIdentities(const std::vector<std::string>& ids) {
+    std::lock_guard<std::mutex> lk(ident_mu_);
+    if (ids.empty() || identities.empty()) return;
+    std::vector<Identity> out;
+    std::vector<std::string> out_ids;
+    out.reserve(identities.size());
+    out_ids.reserve(identity_ids_.size());
+    std::vector<bool> used(identities.size(), false);
+    for (const std::string& id : ids) {
+        int found = -1;
+        for (size_t i = 0; i < identity_ids_.size(); ++i) {
+            if (!used[i] && identity_ids_[i] == id) {
+                found = static_cast<int>(i);
+                break;
+            }
+        }
+        if (found >= 0) {
+            out.push_back(std::move(identities[static_cast<size_t>(found)]));
+            out_ids.push_back(id);
+            used[static_cast<size_t>(found)] = true;
+        } else {
+            Identity placeholder;
+            placeholder.label = "(missing face)";
+            out.push_back(std::move(placeholder));
+            out_ids.push_back(id);
+        }
+    }
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (used[i]) continue;
+        out.push_back(std::move(identities[i]));
+        out_ids.push_back(i < identity_ids_.size() ? identity_ids_[i] : std::string());
+    }
+    identities = std::move(out);
+    identity_ids_ = std::move(out_ids);
+    default_identity = 0;
+    identity_gen++;
+}
+
 ff::Engine* App::ensureVideoEngine(bool sequential) {
     if (engine.ptr && engine.sequential == sequential) return &engine;
     if (engine.ptr) engine.destroy();
@@ -1091,6 +1286,9 @@ bool App::runJob(JobKind kind) {
 }
 
 void App::poll() {
+    // Persist faces the worker queued for the library before any UI interaction
+    // this frame, so indices stay aligned and nothing is lost.
+    persistPendingFaces();
     if (!working_.load(std::memory_order_acquire)) return;
     if (!job_done_.load(std::memory_order_acquire)) return;
 
@@ -1199,16 +1397,28 @@ bool App::drainPendingIdentities(bool* added) {
         for (int k = 0; k < n && static_cast<int>(identities.size()) < kMaxIdentities; ++k) {
             float emb[512] = {};
             if (!engine.embed(p.img, faces[k], emb)) continue;
+            std::string nm = stemOf(p.label);
+            if (n > 1) {
+                char b[16];
+                std::snprintf(b, sizeof(b), " %d", k + 1);
+                nm += b;
+            }
             Identity id;
             std::memcpy(id.embedding, emb, sizeof(emb));
             id.thumb.img = makeThumb(p.img, faces[k].bbox);
             id.thumb.dirty = true;
-            char buf[96];
-            std::snprintf(buf, sizeof(buf), "%s #%d", p.label.c_str(), k);
-            id.label = buf;
+            id.label = nm;
+            // Persisted library entry (metadata + crop); the UI thread drains it
+            // into face_db_ so file writes stay off the worker.
+            FaceEntry fe;
+            std::memcpy(fe.embedding, emb, sizeof(emb));
+            fe.thumb = makeThumb(p.img, faces[k].bbox);
+            fe.name = nm;
+            fe.source = p.source;
             {
                 std::lock_guard<std::mutex> lk(ident_mu_);
                 identities.push_back(std::move(id));
+                pending_faces_.push_back(std::move(fe));
             }
             *added = true;
         }

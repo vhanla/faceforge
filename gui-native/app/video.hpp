@@ -123,6 +123,9 @@ public:
 
     bool isOpen() const { return open_; }
     bool hasProject() const;
+    // True when the open project differs from what is on disk (the project file
+    // is written by saveProject() and by most edit operations).
+    bool projectDirty() const;
     bool active() const { return job != VideoJob::None; }
 
     const std::string& path() const { return path_; }
@@ -287,6 +290,10 @@ private:
     // ---- paths & project ----
     void setCacheRootFor(const std::string& video_path);
     void projectPathFor(const std::string& video_path);
+    // FNV-1a hash of the serialized project fields (in/out, analysis, assigns,
+    // overrides, edits). Used to tell whether the in-memory project differs
+    // from the last load/save without tracking every mutation.
+    uint64_t projectSig() const;
     bool loadProject();
     static std::string baseName(const std::string& p);
     static std::string stripExt(const std::string& n);
@@ -359,6 +366,7 @@ private:
     std::string proj_path_;
     std::string cache_root_;
     bool open_ = false;
+    uint64_t saved_sig_ = 0;
     ff::Video::Info info_;
 
     // UI-thread decoder and displayed images.

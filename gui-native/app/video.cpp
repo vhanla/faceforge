@@ -380,6 +380,72 @@ bool Video::hasProject() const {
     return !proj_path_.empty() && ff::fileExists(proj_path_.c_str());
 }
 
+uint64_t Video::projectSig() const {
+    uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
+    auto mix = [&h](const void* data, size_t n) {
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < n; ++i) {
+            h ^= p[i];
+            h *= 1099511628211ULL;
+        }
+    };
+    auto mixI = [&](int64_t v) { mix(&v, sizeof(v)); };
+    auto mixF = [&](float v) { mix(&v, sizeof(v)); };
+
+    mixI(in_frame);
+    mixI(out_frame);
+    mixF(chunk_f);
+    mixF(stride_f);
+    mixI(default_skip ? 1 : 0);
+
+    std::lock_guard<std::mutex> lk(data_mu_);
+    mixI(static_cast<int64_t>(samples_.size()));
+    for (const VidSample& s : samples_) {
+        mixI(s.f);
+        mixI(s.n);
+        for (int k = 0; k < static_cast<int>(s.n); ++k) {
+            for (int j = 0; j < 4; ++j) mixF(s.b[k][j]);
+        }
+    }
+    mixI(static_cast<int64_t>(chunks_.size()));
+    for (const VidChunk& c : chunks_) {
+        mixI(c.start);
+        mixI(c.end);
+        mixI(c.done ? 1 : 0);
+    }
+    mixI(static_cast<int64_t>(assigns_.size()));
+    for (const VidAssign& a : assigns_) {
+        mixI(a.a);
+        mixI(a.b);
+        for (int k = 0; k < kVideoMaxFaces; ++k) mixI(a.ids[k]);
+    }
+    mixI(static_cast<int64_t>(overrides_.size()));
+    for (const VidOverride& o : overrides_) {
+        mixI(o.f);
+        for (int k = 0; k < kVideoMaxFaces; ++k) mixI(o.ids[k]);
+    }
+    mixI(static_cast<int64_t>(edits_.size()));
+    for (const VidFrameEdit& e : edits_) {
+        mixI(e.f);
+        mixI(e.bypassed ? 1 : 0);
+        mixI(static_cast<int64_t>(e.strokes.size()));
+        for (const VidStroke& st : e.strokes) {
+            mixF(st.radius);
+            mixI(st.reveal ? 1 : 0);
+            mixI(static_cast<int64_t>(st.pts.size()));
+            for (const VidStrokePt& p : st.pts) {
+                mixF(p.x);
+                mixF(p.y);
+            }
+        }
+    }
+    return h;
+}
+
+bool Video::projectDirty() const {
+    return open_ && projectSig() != saved_sig_;
+}
+
 // ---------------------------------------------------------------------------
 // Paths & project
 // ---------------------------------------------------------------------------
@@ -502,12 +568,23 @@ void Video::saveProject() {
             }
             o << "]}";
         }
+        o << "]";
+        o << ",\"face_ids\":[";
+        if (host_) {
+            const int nf = host_->identityCount();
+            for (int i = 0; i < nf; ++i) {
+                if (i) o << ",";
+                jsonStr(o, host_->identityIdAt(i));
+            }
+        }
         o << "]}";
     }
     const std::string text = o.str();
     if (!ff::writeFile(proj_path_.c_str(), reinterpret_cast<const uint8_t*>(text.data()),
                        text.size())) {
         err = "Cannot write the project file";
+    } else {
+        saved_sig_ = projectSig();
     }
 }
 
@@ -621,6 +698,17 @@ bool Video::loadProject() {
     if (chunk >= 1) chunk_f = static_cast<float>(std::min<int64_t>(static_cast<int64_t>(chunk), 100000));
     if (stride >= 1) stride_f = static_cast<float>(std::min<int64_t>(static_cast<int64_t>(stride), 240));
     default_skip = root.get("default_skip") ? root.get("default_skip")->boolOr(false) : false;
+
+    // Restore the face order the project was saved with, so its integer face
+    // ids keep pointing at the same library entries across sessions.
+    if (const JVal* fids = root.get("face_ids")) {
+        std::vector<std::string> ids;
+        ids.reserve(fids->arr.size());
+        for (const JVal& f : fids->arr) {
+            if (f.t == JVal::T::Str) ids.push_back(f.str);
+        }
+        if (host_ && !ids.empty()) host_->reorderIdentities(ids);
+    }
     return true;
 }
 
@@ -669,6 +757,7 @@ void Video::openPath(const std::string& path) {
     err.clear();
     seekTo(cur);
     selectSegmentAt(cur);
+    saved_sig_ = projectSig();
 }
 
 void Video::close() {
@@ -693,6 +782,7 @@ void Video::close() {
     stroke_active = false;
     copy_pending = false;
     open_ = false;
+    saved_sig_ = 0;
     path_.clear();
     proj_path_.clear();
     cache_root_.clear();
