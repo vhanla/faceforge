@@ -10,6 +10,13 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- The BGR to planar float preprocess (`to_blob_rect`) has a runtime-dispatched
+  AVX2 kernel that converts eight pixels per iteration; 2-3x faster on
+  cache-resident blobs and about 1.2x on the 640x640 detection input, with
+  bit-identical output and the scalar loop kept as a fallback. The model input
+  blob is also reused instead of allocating and zeroing a fresh vector on every
+  call (0.3 ms at 640x640). Adds a models-free `ffblob` benchmark.
+
 - Video playback and sequence analysis borrow decoded frames instead of
   copying each one: about 0.9 ms per 1080p frame and 4 ms per 4K frame.
   The C ABI adds `ff_video_frame_borrow` (`FF_ABI_VERSION` 8); owning

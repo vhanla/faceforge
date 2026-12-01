@@ -131,11 +131,74 @@ container frame rate with `sleep_for(1000/fps)` between calls and the first
 frame dropped as warm-up. The ad-hoc benchmarks used for this note live outside
 the repository.
 
+### BGR -> planar float blob (`to_blob_rect`)
+
+`to_blob_rect` is the preprocess of every model call: it turns a BGR crop into
+the planar float NCHW tensor ONNX Runtime consumes. The 640x640 detection
+input, the 112x112 ArcFace input and the 256x256 inswapper/GFPGAN inputs all go
+through it, as `(r - mean) / scale` per channel.
+
+The AVX2 kernel converts eight pixels per iteration. Two exact loads (16 + 8
+bytes) cover the 24 input bytes and never read past the row, `pshufb` gathers
+each channel into one 8-byte group, and `vpmovzxbd` + `vcvtdq2ps` widen to
+float before the subtract and multiply. Subtract and multiply are kept as
+separate operations because `target("avx2")` does not enable FMA: the output is
+bit-identical to the scalar loop, which the benchmark asserts before timing.
+
+Measured with `taskset -c 2` on the reference machine (medians; the machine
+was running a browser and an editor, so the range covers several runs):
+
+| blob | scalar | AVX2 | speedup |
+| --- | ---: | ---: | ---: |
+| 112x112 | 0.022 ms | 0.006-0.007 ms | 3.2-3.4x |
+| 256x256 | 0.125-0.130 ms | 0.080-0.084 ms | 1.55x |
+| 640x640 | 0.93-1.07 ms | 0.68-0.94 ms | 1.25-1.4x (median 1.33x) |
+
+The large case is not compute-bound. Holding the width at 640 and growing the
+output shows where the memory system takes over (nanoseconds per pixel):
+
+| output | scalar | AVX2 | speedup |
+| --- | ---: | ---: | ---: |
+| 30 KiB (4 rows) | 1.66 | 0.72 | 2.3x |
+| 120 KiB (16 rows) | 1.89 | 1.15 | 1.6x |
+| 480 KiB (64 rows) | 1.97 | 1.29 | 1.5x |
+| 1.9 MiB (256 rows) | 2.11 | 1.35 | 1.6x |
+| 4.9 MiB (640 rows) | 2.4-2.6 | 1.8-2.2 | 1.2-1.4x |
+
+The 640x640 blob is 4.9 MiB and its source another 1.2 MiB, so it cycles
+through the 6 MiB L3 and the kernel ends up bounded by the write stream (a
+`memset` of the same buffer measures about 16 GB/s here). Non-temporal stores
+were tried to skip the read-for-ownership traffic and measured neutral: the
+three interleaved plane streams exhaust Haswell's write-combining buffers and
+fall back to partial-line writes, so the code stayed with normal stores.
+
+In absolute terms this saves ~0.15 ms on the detection blob and a few tens of
+microseconds on the face crops, against a model call measured in hundreds of
+milliseconds. It is kept because the code is small and pays for itself whenever
+the models run on a faster backend (CPU EP, small inputs, future hardware).
+
+The bigger cost was next to the kernel: every model call built a fresh
+`std::vector<float>`, and `resize` value-initialises it. At 640x640 that is
+**0.32 ms of malloc plus zeroing** before a byte is written, versus ~0 ms when
+the storage is reused. The blob now lives on the engine (`Engine::blob`) and is
+only touched inside calls that already hold the engine lock; ONNX Runtime
+wraps it without copying and the synchronous `run` finishes before the next
+call reuses it.
+
+CPU detection of `assets/target_t1.jpg` (1280x886, six faces) measures 368 ms
+median here, so the preprocess work above is noise in comparison. It matters
+for the GPU paths, where the models finish sooner and 0.3 ms per call is a
+larger share of the frame.
+
+Reproduce it, including the bit-identical check:
+
+```bash
+cmake --build build -j            # builds build/ffblob
+build/ffblob 500                  # scalar vs dispatched, three blob sizes
+```
+
 ### Loops examined and left alone
 
-- `to_blob_rect` (BGR interleaved -> planar float NCHW) is memory-bound: a
-  640x640 frame measured ~1.5 ms scalar and a 4-pixel SSSE3/AVX2 deinterleave
-  only reached ~1.4 ms (0-15%, noisy). Not worth the extra code for now.
 - GFPGAN/ESRGAN output conversion loops (float planes -> BGR bytes) run once
   per face/tile after inference; the inference call dominates by orders of
   magnitude.
@@ -167,9 +230,11 @@ build as the baseline and select kernels at runtime.
 - **AMX (Sapphire Rapids+)**: int8/bf16 tile matmul for the emap projection and
   any future CPU-side convolution, again gated on quantized models.
 - **AVX512-FP16 (Sapphire Rapids+)**: half-precision emap/blob paths.
-- **AVX2 gather and wider deinterleave**: revisit `to_blob_rect` on a machine
-  with more memory bandwidth; the loop is bandwidth-bound, not compute-bound,
-  so it only pays off when paired with a fused resize.
+- **Fused resize + letterbox + blob**: the detection input is currently
+  resized into a 640x640 BGR image and then converted by `to_blob_rect`. Fusing
+  the bilinear resize into the conversion would drop that intermediate 1.2 MiB
+  pass; only worth it once the same AVX2 kernel is extended with the sampling
+  weights (the conversion itself is memory-bound at that size).
 - **Hybrid CPUs (Alder Lake+ P/E cores)**: pin ONNX Runtime worker threads to
   P-cores or let ORT 1.31+ thread-affinity options handle it; verify that the
   UI thread is not scheduled on an E-core.

@@ -78,6 +78,11 @@ struct Engine {
     std::mutex mu;
     std::map<std::string, std::unique_ptr<ModelSession>> sessions;
 
+    // Reusable NCHW input blob, held by the engine so the preprocess does not
+    // allocate and zero a new vector on every model call. Only used inside
+    // calls that already hold `mu`, and never across a second `to_blob`.
+    std::vector<float> blob;
+
     ff_stats stats{};
 
     // Loads (or returns cached) session for `key` from `filename`.

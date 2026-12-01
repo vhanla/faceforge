@@ -190,10 +190,11 @@ int detect_faces(Engine& e, const cv::Mat& bgr, std::vector<ff_face>& faces) {
     cv::resize(bgr, resized, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
     resized.copyTo(det_img(cv::Rect(0, 0, new_w, new_h)));
 
-    std::vector<float> input;
-    to_blob(det_img, 127.5f, 128.0f, input);
+    // The engine-owned blob is reused across calls: a fresh 640x640 vector
+    // costs ~0.3 ms just to allocate and zero before the conversion runs.
+    to_blob(det_img, 127.5f, 128.0f, e.blob);
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, input, {1, 3, det_h, det_w}));
+    in.push_back(tensor(s, e.blob, {1, 3, det_h, det_w}));
     std::vector<Ort::Value> outs;
     try {
         outs = s->run(in);
@@ -284,11 +285,10 @@ int embed_face(Engine& e, const cv::Mat& bgr, const ff_face& face, float* out512
 
     cv::Mat M = arcface_matrix(face.kps, 112);
     cv::Mat aligned = warp_face(bgr, M, 112, cv::INTER_LINEAR, cv::BORDER_CONSTANT);
-    std::vector<float> input;
-    to_blob(aligned, 127.5f, 127.5f, input);
+    to_blob(aligned, 127.5f, 127.5f, e.blob);
 
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, input, {1, 3, 112, 112}));
+    in.push_back(tensor(s, e.blob, {1, 3, 112, 112}));
     std::vector<Ort::Value> outs;
     try {
         outs = s->run(in);
@@ -328,8 +328,7 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
     matrix = arcface_matrix(face.kps, 128);
     cv::Mat aligned = warp_face(bgr, matrix, 128, cv::INTER_LINEAR, cv::BORDER_CONSTANT);
 
-    std::vector<float> input;
-    to_blob(aligned, 0.0f, 255.0f, input);
+    to_blob(aligned, 0.0f, 255.0f, e.blob);
 
     std::vector<float> latent(512, 0.0f);
     {
@@ -350,7 +349,7 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
     l2_normalize(latent.data(), 512);
 
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, input, {1, 3, 128, 128}));
+    in.push_back(tensor(s, e.blob, {1, 3, 128, 128}));
     in.push_back(tensor(s, latent, {1, 512}));
     std::vector<Ort::Value> outs;
     try {
@@ -469,10 +468,9 @@ int enhance_gfpgan(Engine& e, const cv::Mat& bgr, const std::vector<ff_face>& fa
         cv::Mat matrix = template_matrix(faces[fi].kps, kFfhq512, 512, 512);
         cv::Mat crop = warp_face(bgr, matrix, 512, cv::INTER_AREA, cv::BORDER_REPLICATE);
 
-        std::vector<float> input;
-        to_blob(crop, 127.5f, 127.5f, input);
+        to_blob(crop, 127.5f, 127.5f, e.blob);
         std::vector<Ort::Value> in;
-        in.push_back(tensor(s, input, {1, 3, 512, 512}));
+        in.push_back(tensor(s, e.blob, {1, 3, 512, 512}));
         std::vector<Ort::Value> outs;
         try {
             outs = s->run(in);
@@ -718,10 +716,9 @@ int upscale_esrgan(Engine& e, const cv::Mat& bgr, int scale, cv::Mat& out,
             cv::copyMakeBorder(roi, canvas, top, tile - top - roi.rows, left,
                                tile - left - roi.cols, cv::BORDER_REPLICATE);
 
-            std::vector<float> input;
-            to_blob(canvas, 0.0f, 255.0f, input);
+            to_blob(canvas, 0.0f, 255.0f, e.blob);
             std::vector<Ort::Value> in;
-            in.push_back(tensor(s, input, {1, 3, tile, tile}));
+            in.push_back(tensor(s, e.blob, {1, 3, tile, tile}));
             std::vector<Ort::Value> outs;
             try {
                 outs = s->run(in);
