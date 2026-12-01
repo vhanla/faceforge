@@ -134,7 +134,13 @@ LRESULT CALLBACK chrome_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp) return 0;
             break;
         case WM_NCHITTEST: {
-            const int border = std::max(4, GetSystemMetrics(SM_CXSIZEBORDER));
+            // SM_CXSIZEBORDER does not exist: the resize border is the sizing
+            // frame plus the padded border Windows 10 draws around it.
+            int border = GetSystemMetrics(SM_CXSIZEFRAME);
+#ifdef SM_CXPADDEDBORDER
+            border += GetSystemMetrics(SM_CXPADDEDBORDER);
+#endif
+            border = std::max(4, border);
             POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &p);
             RECT rc{};
