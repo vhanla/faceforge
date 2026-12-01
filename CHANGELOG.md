@@ -8,6 +8,8 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-01
+
 ### Added
 
 - Save and export dialogs suggest a name built from the target name and the
