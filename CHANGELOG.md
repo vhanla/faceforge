@@ -8,6 +8,15 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Added
+
+- Save and export dialogs suggest a name built from the target name and the
+  active options, such as `portrait_gfpgan_mouth_2x.png`, so results from
+  different settings no longer overwrite each other. Reopening a generated file
+  as the target drops the old option tokens instead of piling up suffixes.
+  Pasted images start from `pasted`, and video exports append `_audio`,
+  `_chunks` and `_range` when those options are on.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added

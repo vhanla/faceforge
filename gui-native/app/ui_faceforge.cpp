@@ -1489,9 +1489,30 @@ const char* video_timecode(Arena* a, double fps, int64_t frame) {
     return arena_fmt(a, "%02d:%02d.%03d", m, s, ms);
 }
 
-std::string video_stem(const std::string& name) {
-    const size_t dot = name.find_last_of('.');
-    return dot == std::string::npos ? name : name.substr(0, dot);
+// Suggested export name: source stem plus the active pipeline, audio/chunks
+// and a marker for range exports, e.g. "clip_gfpgan_mouth_audio_range.mp4".
+std::string video_export_name(const app::App* app, const app::Video* v, bool range) {
+    std::string stem = app::sourceStem(v->name());
+    if (stem.empty()) stem = "clip";
+    std::string name = stem;
+    if (app) {
+        const std::string tokens = app::pipelineTokens(app->enhancer, 0, 0,
+                                                       app->restore_mouth, v->grain_match);
+        if (!tokens.empty()) name += "_" + tokens;
+    }
+    if (v->export_audio) name += "_audio";
+    if (v->export_chunks) name += "_chunks";
+    if (range) name += "_range";
+    return name + ".mp4";
+}
+
+// Save dialogs reopen in the remembered export folder, or next to the source
+// clip when no export folder is configured.
+std::string video_export_start(const app::App* app, const app::Video* v,
+                               const std::string& name) {
+    std::string dir = app ? app->export_dir : std::string();
+    if (dir.empty()) dir = config::dirName(v->path());
+    return dir.empty() ? name : config::join(dir, name);
 }
 
 void video_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& L) {
@@ -2444,8 +2465,8 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
         const float b2 = (w - 28.0f) * 0.5f;
         if (ui_button_icon_text(a, ctx, Rect{rx + 12.0f, cur_y, b2, 34.0f}, 0, "Export range",
                                 t.bg_control, 6.0f, 0.0f, 13.0f, true, tone_control_text(t))) {
-            const std::string def = video_stem(v->name()) + "_faceforge.mp4";
-            const std::string start = save_start(app ? app->export_dir : std::string(), "", def.c_str());
+            const std::string def = video_export_name(app, v, true);
+            const std::string start = video_export_start(app, v, def);
             const std::string p = platform::save_file_dialog("Export range", "*.mp4", start.c_str(), def.c_str());
             if (!p.empty()) {
                 if (app) {
@@ -2458,8 +2479,8 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
         if (ui_button_icon_text(a, ctx, Rect{rx + 16.0f + b2, cur_y, b2, 34.0f}, 0, "Export all",
                                 t.bg_control, 6.0f, 0.0f, 13.0f, true, tone_control_text(t))) {
             const int64_t last = v->info().frames > 0 ? v->info().frames - 1 : v->out_frame;
-            const std::string def = video_stem(v->name()) + "_faceforge.mp4";
-            const std::string start = save_start(app ? app->export_dir : std::string(), "", def.c_str());
+            const std::string def = video_export_name(app, v, false);
+            const std::string start = video_export_start(app, v, def);
             const std::string p = platform::save_file_dialog("Export all", "*.mp4", start.c_str(), def.c_str());
             if (!p.empty()) {
                 if (app) {
@@ -3402,6 +3423,12 @@ void faceforge_draw(Arena* frame, UIContext* ui, UIState* state) {
             std::snprintf(state->output_path, sizeof(state->output_path), "%s",
                           state->app->save_path.c_str());
         }
+    }
+    // Follow the suggested name while it is still automatic. Editing the field
+    // sets save_explicit, so a user-chosen path is never overwritten here.
+    if (state->app && !state->app->save_explicit && !state->app->save_path.empty()) {
+        std::snprintf(state->output_path, sizeof(state->output_path), "%s",
+                      state->app->save_path.c_str());
     }
 
     const Theme& t = *ui->theme;

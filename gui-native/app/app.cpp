@@ -74,6 +74,92 @@ void progressCb(int32_t stage_raw, float progress, const char* /*message*/, void
 
 } // namespace
 
+namespace {
+
+// "h<height>" (a custom upscale target, e.g. "h720").
+bool isHeightToken(const std::string& t) {
+    if (t.size() < 2 || t[0] != 'h') return false;
+    for (size_t i = 1; i < t.size(); ++i) {
+        if (t[i] < '0' || t[i] > '9') return false;
+    }
+    return true;
+}
+
+bool isPipelineToken(const std::string& t) {
+    return t == "gfpgan" || t == "swap" || t == "mouth" || t == "nomouth" ||
+           t == "grain" || t == "2x" || t == "4x" || t == "1080p" || t == "1440p" ||
+           t == "4k" || t == "audio" || t == "chunks" || t == "range" ||
+           t == "esrgan2x" || t == "esrgan4x" || t == "faceforge" || isHeightToken(t);
+}
+
+// Tokens distinctive enough that a trailing run of them is very unlikely to
+// be part of the source's real name.
+bool isDistinctToken(const std::string& t) {
+    return t == "gfpgan" || t == "swap" || t == "faceforge" || t == "2x" || t == "4x" ||
+           t == "1080p" || t == "1440p" || t == "4k" || t == "chunks" || t == "range" ||
+           t == "esrgan2x" || t == "esrgan4x" || isHeightToken(t);
+}
+
+} // namespace
+
+std::string pipelineTokens(Enhancer enhancer, int upscale_scale, int upscale_target_h,
+                           bool restore_mouth, bool grain) {
+    std::string out;
+    auto add = [&](const std::string& tok) {
+        if (!out.empty()) out += '_';
+        out += tok;
+    };
+    switch (enhancer) {
+        case Enhancer::Gfpgan: add("gfpgan"); break;
+        case Enhancer::EsrganX2: add("esrgan2x"); break;
+        case Enhancer::EsrganX4: add("esrgan4x"); break;
+        case Enhancer::None: add("swap"); break;
+    }
+    add(restore_mouth ? "mouth" : "nomouth");
+    if (grain) add("grain");
+    if (upscale_target_h > 0) {
+        if (upscale_target_h == 1080) add("1080p");
+        else if (upscale_target_h == 1440) add("1440p");
+        else if (upscale_target_h == 2160) add("4k");
+        else add("h" + std::to_string(upscale_target_h));
+    } else if (upscale_scale > 0) {
+        add(std::to_string(upscale_scale) + "x");
+    }
+    return out;
+}
+
+std::string sourceStem(const std::string& path_or_name) {
+    std::string stem = stemOf(baseName(path_or_name));
+    if (stem.empty()) return stem;
+    // Split on '_' and drop a trailing run of generated tokens. At least two
+    // tokens are required (or the legacy "_faceforge" marker), so a genuine
+    // name such as "photo_2x" is left alone.
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        const size_t pos = stem.find('_', start);
+        parts.push_back(stem.substr(start, pos == std::string::npos ? std::string::npos
+                                                                   : pos - start));
+        if (pos == std::string::npos) break;
+        start = pos + 1;
+    }
+    size_t keep = parts.size();
+    bool distinct = false;
+    while (keep > 0 && isPipelineToken(parts[keep - 1])) {
+        if (isDistinctToken(parts[keep - 1])) distinct = true;
+        --keep;
+    }
+    const size_t run = parts.size() - keep;
+    const bool legacy = run == 1 && parts.back() == "faceforge";
+    if (!(distinct && run >= 2) && !legacy) return stem;
+    std::string out;
+    for (size_t i = 0; i < keep; ++i) {
+        if (i > 0) out += '_';
+        out += parts[i];
+    }
+    return out;
+}
+
 const char* stageText(Stage s) {
     switch (s) {
         case Stage::Idle: return "idle";
@@ -317,6 +403,8 @@ void App::processAll() {
 }
 
 void App::requestProcess() {
+    // Keep the suggested output name in step with the new quality choices.
+    refreshSavePath();
     // Nothing to reprocess without a target; the next load picks the options up
     // anyway, so an unapplied marker here would never clear.
     if (!base.valid()) {
@@ -977,13 +1065,26 @@ bool App::encodeDisplayPng(std::vector<uint8_t>& out) {
 }
 
 void App::defaultSavePathFor(const std::string& input) {
-    if (save_explicit) return;
-    const std::string name = baseName(input);
-    std::string stem = stemOf(name);
+    if (save_path_locked) return;
+    // A new target starts a new suggestion; a path the user typed earlier
+    // belonged to the previous target.
+    save_explicit = false;
+    std::string stem = sourceStem(input);
     if (stem.empty()) stem = "output";
-    const std::string dir = !export_dir.empty() ? export_dir : config::dirName(input);
-    const std::string file = stem + "_faceforge.png";
-    save_path = dir.empty() ? file : config::join(dir, file);
+    save_stem_ = stem;
+    std::string dir = !export_dir.empty() ? export_dir : config::dirName(input);
+    // Pasted images have no folder of their own: reuse the last save folder.
+    if (dir.empty()) dir = output_dir;
+    save_dir_ = dir;
+    refreshSavePath();
+}
+
+void App::refreshSavePath() {
+    if (save_explicit || save_path_locked || save_stem_.empty()) return;
+    const std::string tokens = pipelineTokens(enhancer, upscale_scale, upscale_target_h,
+                                              restore_mouth, grain_match > 0);
+    const std::string file = save_stem_ + "_" + tokens + ".png";
+    save_path = save_dir_.empty() ? file : config::join(save_dir_, file);
 }
 
 bool App::hasPendingIdentities() {

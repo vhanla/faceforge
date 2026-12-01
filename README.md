@@ -354,11 +354,16 @@ the right.
    leaves Studio but keeps the retouch applied.
 8. **Export.** `Copy` writes a PNG of the result to the clipboard; `Save as...`
    opens a save dialog seeded with the path in the output field. The field
-   defaults to `<export folder>/<target stem>_faceforge.png`, where the export
-   folder comes from the settings file or `--export-dir` (the target's own
-   folder when it is empty). `Process all` reprocesses every face and `Clear`
-   unloads the target. While a job runs the same button becomes `Stop`, which
-   interrupts it between faces and leaves the current result untouched.
+   follows the processing options: `<export folder>/<target stem>_<options>.png`,
+   where the options name the enhancer, mouth restoration, grain and upscale
+   (for example `portrait_gfpgan_mouth_2x.png`). Pasted images start from
+   `pasted` and use the last save folder. The export folder comes from the
+   settings file or `--export-dir` (the target's own folder when it is empty).
+   Typing a name or picking one with the folder button stops the suggestion from
+   changing until another target is opened. `Process all` reprocesses every
+   face and `Clear` unloads the target. While a job runs the same button
+   becomes `Stop`, which interrupts it between faces and leaves the current
+   result untouched.
 9. **Settings and About.** Both open as modal dialogs from the left rail.
    `Settings` holds only rarely-changed options: application theme, interface
    scaling, processing mode (`Auto` or `Confirm`), compute device (`Auto`, `CUDA`,
@@ -437,8 +442,12 @@ Models is editable in Settings. Set Temp and Exports in the settings file or
 with `--temp-dir` / `--export-dir`. With a configured Temp folder every clip
 gets its own `<temp>/<stem>-<hash>.faceforge.cache`, so caches from different
 clips never collide and can be deleted independently. Photo results are named
-`<stem>_faceforge.png`; exported videos are `<stem>_faceforge.mp4`. An explicit
-`Save as...` path or `--save` overrides the photo default. Each native file
+`<stem>_<options>.png` and exported videos `<stem>_<options>.mp4`, with the
+options naming the active processing (enhancer, mouth, grain, upscale) and, for
+video, `_audio`, `_chunks` and `_range` when those are on. Reopening a
+generated file as the target drops the old option tokens, so suffixes do not
+pile up. An explicit `Save as...` path or `--save` overrides the suggested
+photo name. Each native file
  dialog remembers its own last folder (`target_dir`, `video_dir`, `identity_dir`,
  `output_dir`, `export_dir`) in the settings file, so it reopens where you left
  it; `faces_dir` relocates the persistent face library.
@@ -665,7 +674,9 @@ switching back to `Photo` leaves that work untouched.
    `Split chunks` encodes the range in parts and concatenates them without
    re-encoding (good for long clips). The project is saved next to the video as
    `<stem>.faceforge.json`, and the default output is
-   `<export folder or video folder>/<stem>_faceforge.mp4`.
+   `<export folder or video folder>/<stem>_<options>.mp4`, with `_audio`,
+   `_chunks` and `_range` appended for those options (for example
+   `clip_gfpgan_mouth_audio_range.mp4`).
 
 `FACEFORGE_VIDEO=<path>` opens a clip directly in the video workspace at
 startup, and `FACEFORGE_VIDEOTEST=<path>` runs a headless end-to-end check

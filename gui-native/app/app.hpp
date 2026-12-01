@@ -40,6 +40,16 @@ constexpr int kThumbSize = 72;
 
 enum class Mode { Photo, Video };
 enum class Enhancer : int { None = 0, Gfpgan = 1, EsrganX2 = 2, EsrganX4 = 3 };
+
+// Short lowercase tokens describing the active pipeline, joined with '_'
+// (e.g. "gfpgan_mouth_2x"). Shared by the photo save name and the video
+// export name so both read the same way. The list only covers choices that
+// change the output; preview-only options are left out.
+std::string pipelineTokens(Enhancer enhancer, int upscale_scale, int upscale_target_h,
+                           bool restore_mouth, bool grain);
+// Source stem with the tokens above removed, so re-saving an export does not
+// accumulate suffixes. "imagen_gfpgan_mouth.png" yields "imagen".
+std::string sourceStem(const std::string& path_or_name);
 enum class Stage : uint32_t {
     Idle = 0,
     Loading,
@@ -136,7 +146,11 @@ struct App {
     std::string config_path;
     bool config_enabled = false;
     bool config_dirty = false;
+    // The output path was chosen by the user (typed in the field, picked in a
+    // dialog or passed with --save) and must not be regenerated.
     bool save_explicit = false;
+    // --save wins over target-derived names even when a new target is opened.
+    bool save_path_locked = false;
 
     std::string model_dir = "models";
     std::string temp_dir;
@@ -261,6 +275,9 @@ struct App {
     void markConfigDirty();
 
     void openTarget(const std::string& path);
+    // Rebuilds the suggested save path from the target stem and the current
+    // quality options. Does nothing once the user locked a path.
+    void refreshSavePath();
     // Opens a decoded in-memory image as the target (e.g. pasted from the
     // clipboard). `label` is used for status/paths when not empty.
     void openTargetImage(ff::Image&& img, const std::string& label);
@@ -521,6 +538,9 @@ private:
     void saveResultNow(const std::string& path);
     void copyNow();
     void defaultSavePathFor(const std::string& input);
+    // Auto-name parts kept between option changes: source stem and folder.
+    std::string save_stem_;
+    std::string save_dir_;
     bool hasPendingIdentities();
 
     bool jobFail(const std::string& message);

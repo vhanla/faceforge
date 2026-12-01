@@ -264,6 +264,7 @@ void apply_cli(app::App& app, const Options& o) {
     if (!o.save.empty()) {
         app.save_path = o.save;
         app.save_explicit = true;
+        app.save_path_locked = true;
     }
 }
 
