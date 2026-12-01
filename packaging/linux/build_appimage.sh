@@ -87,6 +87,13 @@ exec "$HERE/usr/bin/faceforge-gui" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
 
+# linuxdeploy merges the build rpath that CMake put on the core (an absolute
+# path to third_party/onnxruntime plus empty entries, which resolve to the
+# current directory) with $ORIGIN. The bundled libraries live next to the
+# core, so replace it with $ORIGIN alone; the other two package scripts do
+# the same to the core before shipping it.
+patchelf --set-rpath '$ORIGIN' "$APPDIR/usr/lib/libfaceforge.so"
+
 # Guard against regressing to the symlink-clobber bug above: the executable
 # must still be an ELF binary, not the wrapper script.
 if ! file "$APPDIR/usr/bin/faceforge-gui" | grep -q ELF; then
