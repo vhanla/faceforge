@@ -27,6 +27,13 @@ Released versions match the git tags (`vX.Y.Z`).
   (default, re-detected when it changes), 100% with no DPI scaling, or fit the
   fixed design resolution to the window (letterboxed, like a video render on a
   canvas). Set in Settings or with `--ui-scale`, persisted as `ui_scale`.
+- Borderless window chrome: drag the custom title bar to move the window,
+  double-click it to maximize or restore, and resize from any edge or corner
+  with the matching cursor. Windows keeps the native sizing frame and answers
+  `WM_NCCALCSIZE`/`WM_NCHITTEST`, so Aero Snap, Snap Layouts and the resize
+  cursors work; X11 hands the move/resize to the window manager through
+  `_NET_WM_MOVERESIZE` (edge snapping included). Wayland keeps the manual
+  fallback and the corner grip.
 
 ### Changed
 

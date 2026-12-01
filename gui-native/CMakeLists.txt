@@ -138,7 +138,10 @@ if(NOT MSVC)
 endif()
 
 # ---- FaceForge executable --------------------------------------------------
-add_executable(faceforge-gui "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp")
+add_executable(faceforge-gui
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/window_chrome.cpp"
+)
 target_include_directories(faceforge-gui PRIVATE "${FACEFORGE_ROOT}/core/include")
 target_link_libraries(faceforge-gui PRIVATE faceforge-ui "${FACEFORGE_LIB}")
 

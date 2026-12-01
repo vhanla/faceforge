@@ -346,14 +346,22 @@ the right.
    folder when it is empty). `Process all` reprocesses every face and `Clear`
    unloads the target.
 9. **Settings and About.** Both open as modal dialogs from the left rail.
-   `Settings` holds only rarely-changed options: application theme, compute
-   device (`Auto`, `CUDA`, `CPU`), models folder, *Unload models between runs*,
+   `Settings` holds only rarely-changed options: application theme, interface
+   scaling, compute device (`Auto`, `CUDA`, `CPU`), models folder, *Unload models between runs*,
    *Check GitHub releases* and *Acrylic background* (applied on the next
    launch). It also shows the active engine and saves the config when you press
    *Done*. The enhancer, mouth restoration, fast preview and canvas overlay
    stay in the workspace panel where they are used. `About` shows the tagline,
    the native UI/core notes and the repository URL. `Esc` closes an open
    dialog or stops video playback; it never quits.
+
+Window: the custom title bar is draggable and double-clicking it maximizes or
+restores the window; every edge and corner can be resized with the matching
+cursor. On Windows the borderless window keeps the native sizing frame, so Aero
+Snap, Snap Layouts and the standard resize cursors behave like a decorated
+window. On X11 the move and resize are handed to the window manager
+(`_NET_WM_MOVERESIZE`), which also enables edge snapping; Wayland keeps the
+in-app fallback and the corner grip.
 
 Shortcuts: `Ctrl+Q` quits (with a confirmation dialog when a job is running or
 the video project has unsaved changes), `F2` toggles the light/dark theme,

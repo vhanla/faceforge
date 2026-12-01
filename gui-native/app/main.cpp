@@ -14,6 +14,7 @@
 #include "config.hpp"
 #include "ui_faceforge.hpp"
 #include "video.hpp"
+#include "window_chrome.hpp"
 
 #include "backend/opengl3_backend.hpp"
 #include "core/arena.hpp"
@@ -637,6 +638,10 @@ int main(int argc, char** argv) {
     OpenGL3Backend backend;
     backend.init();
 
+    // Native window chrome (edge resize, snapping, caption drag). No-op on
+    // Wayland, which keeps the manual grip fallback below.
+    chrome::init();
+
     UIContext ui;
     bool prev_mouse_down = false;
     bool prev_mouse_right_down = false;
@@ -666,6 +671,14 @@ int main(int argc, char** argv) {
     bool drag_out_armed = false;
     float drag_out_x = 0.0f;
     float drag_out_y = 0.0f;
+
+    // Caption press waiting to become a native move. Starting the move on the
+    // press itself would grab the pointer and swallow the second click of a
+    // double-click, so the move only starts once the pointer leaves a small
+    // threshold (a click still toggles maximize on X11).
+    bool move_armed = false;
+    float move_arm_x = 0.0f;
+    float move_arm_y = 0.0f;
 
     // Quit flow. Escape no longer closes the app: Ctrl+Q, the titlebar Close
     // button and the window manager request a quit, which is confirmed when a
@@ -840,6 +853,55 @@ int main(int argc, char** argv) {
         const float dt = static_cast<float>(std::clamp(now - prev_time, 0.0, 0.05));
         prev_time = now;
 
+        // Window chrome: hover cursor on the resize borders, and a native
+        // move/resize (or caption double-click) on press. Windows answers this
+        // through WM_NCHITTEST; X11 goes through _NET_WM_MOVERESIZE; Wayland
+        // keeps the manual path below.
+        const bool native_chrome = chrome::native_chrome();
+        if (native_chrome) {
+            const float px = static_cast<float>(mx * view.dpi_x);
+            const float py = static_cast<float>(my * view.dpi_y);
+            const int edges = chrome::edge_at(px, py, static_cast<float>(fb_w),
+                                              static_cast<float>(fb_h), chrome::kResizeBorder);
+            chrome::apply_cursor(edges);
+            // Caption strip in physical client pixels: the header, minus the
+            // window-control buttons on the right.
+            chrome::set_caption_region(view.origin_x, view.origin_y,
+                                       std::max(0.0f, (logical_w - 170.0f) * scale_x),
+                                       64.0f * scale_y);
+            // Use the current pointer position (ui.mouse_x/y is only mapped
+            // further down, one frame late).
+            const float lx = (px - view.origin_x) / scale_x;
+            const float ly = (py - view.origin_y) / scale_y;
+            const bool on_caption =
+                lx >= 0.0f && lx < logical_w - 170.0f && ly >= 0.0f && ly < 64.0f;
+            if (mouse_clicked) {
+                if (edges != chrome::kEdgeNone) {
+                    chrome::begin_resize(edges);
+                    move_armed = false;
+                } else if (on_caption) {
+                    if (chrome::caption_double_click(now, px, py)) {
+                        platform::toggle_maximize(window);
+                        move_armed = false;
+                    } else {
+                        move_armed = true;
+                        move_arm_x = px;
+                        move_arm_y = py;
+                    }
+                }
+            }
+            if (!mouse_down) {
+                move_armed = false;
+            } else if (move_armed) {
+                const float mdx = px - move_arm_x;
+                const float mdy = py - move_arm_y;
+                if (mdx * mdx + mdy * mdy > 25.0f) {
+                    chrome::begin_move();
+                    move_armed = false;
+                }
+            }
+        }
+
         if (options.screenshot) {
             ui.mouse_x = -1.0f;
             ui.mouse_y = -1.0f;
@@ -989,12 +1051,18 @@ int main(int argc, char** argv) {
             state->quit_has_job = has_job;
             state->quit_has_unsaved = has_unsaved;
         }
-        platform::drag_update(window,
-            state->header_drag && mouse_down && state->window_action == WindowAction::None);
-        platform::resize_update(window,
-            state->size_grip_drag && mouse_down && state->window_action == WindowAction::None);
-        platform::set_cursor_resize(window,
-            state->size_grip_hovered || state->size_grip_drag);
+        // Manual move/resize is the Wayland fallback and the corner grip; the
+        // native path handled the press above.
+        if (!native_chrome) {
+            platform::drag_update(window,
+                state->header_drag && mouse_down &&
+                    state->window_action == WindowAction::None);
+            platform::resize_update(window,
+                state->size_grip_drag && mouse_down &&
+                    state->window_action == WindowAction::None);
+            platform::set_cursor_resize(window,
+                state->size_grip_hovered || state->size_grip_drag);
+        }
 
         const Theme& theme = *ui.theme;
         backend.set_clear_color(theme.bg_window);
