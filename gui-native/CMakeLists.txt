@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(faceforge_native_ui C CXX)
 
+# Version shown in the About dialog. Packaging passes the release version
+# (-DFACEFORGE_VERSION=x.y.z); a plain build keeps the development default.
+set(FACEFORGE_VERSION "0.0.0-dev" CACHE STRING "FaceForge version string")
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -132,6 +136,7 @@ add_library(faceforge-ui STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/app/ui_faceforge.cpp"
 )
 target_include_directories(faceforge-ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app")
+target_compile_definitions(faceforge-ui PRIVATE FACEFORGE_VERSION="${FACEFORGE_VERSION}")
 target_link_libraries(faceforge-ui PUBLIC amuie faceforge-app)
 if(NOT MSVC)
     target_compile_options(faceforge-ui PRIVATE -Wall -Wextra)

@@ -102,7 +102,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j "$(nproc)"
-          cmake -S gui-native -B build-native -DCMAKE_BUILD_TYPE=Release
+          cmake -S gui-native -B build-native -DCMAKE_BUILD_TYPE=Release -DFACEFORGE_VERSION="$VERSION"
           cmake --build build-native -j "$(nproc)"
 
       - name: Portable tarball
@@ -157,7 +157,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$env:OpenCV_DIR"
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
-          cmake -S gui-native -B build-native
+          cmake -S gui-native -B build-native -DFACEFORGE_VERSION="$env:VERSION"
           cmake --build build-native --config Release -j $env:NUMBER_OF_PROCESSORS
 
       - name: Inno Setup

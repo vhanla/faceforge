@@ -8,8 +8,13 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
 ### Added
 
+- The **About** dialog shows the running version, baked in at build time
+  (`-DFACEFORGE_VERSION` / `FACEFORGE_VERSION`); release packages report their
+  tag.
 - Persistent face library behind the new **Faces** page: reusable identities
   with name, character, group/subgroup, expression, tags and favorite flag,
   stored as a JSON index plus PNG crops under a `faces/` folder and loaded on

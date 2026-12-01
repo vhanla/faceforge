@@ -25,6 +25,12 @@
 #include <string>
 #include <vector>
 
+// Injected by the CMake project (gui-native/CMakeLists.txt); packaging overrides
+// it with the release version, a plain build keeps the development default.
+#ifndef FACEFORGE_VERSION
+#define FACEFORGE_VERSION "0.0.0-dev"
+#endif
+
 namespace {
 
 constexpr float kDesignW = 1532.0f;
@@ -2729,7 +2735,6 @@ void about_modal(Arena* a, UIContext* ctx, UIState* state) {
     ui_text_bold(a, ctx, modal.x + 80.0f, modal.y + 24.0f, "FaceForge", t.text, 18.0f);
     ui_text(a, ctx, modal.x + 80.0f, modal.y + 48.0f, "restore \xC2\xB7 swap \xC2\xB7 enhance",
             t.accent, 13.0f, 2);
-
     ui_separator(a, ctx, modal.x + 20.0f, modal.y + 82.0f, modal.w - 40.0f, t.border);
 
     float ty = modal.y + 100.0f;
@@ -2741,6 +2746,8 @@ void about_modal(Arena* a, UIContext* ctx, UIState* state) {
     ty += 24.0f;
     ui_text(a, ctx, modal.x + 24.0f, ty, "https://github.com/vhanla/faceforge", t.accent, 13.0f, 2);
 
+    ui_text(a, ctx, modal.x + 24.0f, modal.y + modal.h - 34.0f,
+            "Version " FACEFORGE_VERSION, t.text_dim, 12.5f);
     if (ui_button_icon_text(a, ctx, Rect{modal.x + modal.w - 100.0f, modal.y + modal.h - 44.0f, 82.0f, 32.0f},
                             0, "OK", t.accent, 6.0f, 0.0f, 13.0f, true, t.on_accent)) {
         state->show_about = false;

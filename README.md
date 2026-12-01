@@ -364,8 +364,8 @@ the right.
    *Check GitHub releases* and *Acrylic background* (applied on the next
    launch). It also shows the active engine and saves the config when you press
    *Done*. The enhancer, mouth restoration, fast preview and canvas overlay
-   stay in the workspace panel where they are used. `About` shows the tagline,
-   the native UI/core notes and the repository URL. `Esc` closes an open
+   stay in the workspace panel where they are used. `About` shows the version,
+   the tagline, the native UI/core notes and the repository URL. `Esc` closes an open
    dialog or stops video playback; it never quits.
 
 Window: the custom title bar is draggable and double-clicking it maximizes or
@@ -409,8 +409,9 @@ folder, unloading sessions between runs, the release-check preference and the
 acrylic background. The
 temporary and export folders are not exposed there; they are read from the
 settings file and the CLI. The frequently used quality controls stay in the
-editor and video panels. About shows the app tagline, the native UI/core notes
-and a link to `https://github.com/vhanla/faceforge`.
+editor and video panels. About shows the version (baked in at build time,
+`-DFACEFORGE_VERSION`; release packages report their tag), the app tagline, the
+native UI/core notes and a link to `https://github.com/vhanla/faceforge`.
 
 ### Folder defaults
 
