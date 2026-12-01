@@ -93,6 +93,11 @@ struct Image {
     bool encodePng(std::vector<uint8_t>& out) const;
 };
 
+// Decodes an encoded image into straight-alpha RGBA (width * 4 stride). Used
+// for the window icon, which needs transparency that ff::Image (BGR) drops.
+bool decodeRgba(const uint8_t* bytes, int32_t size, std::vector<uint8_t>& out, int32_t* width,
+                int32_t* height, std::string* err = nullptr);
+
 struct Engine {
     ff_engine* ptr = nullptr;
     bool sequential = false;

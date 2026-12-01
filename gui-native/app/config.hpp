@@ -30,6 +30,10 @@ struct Values {
     // DPI scaling, 2 = fit a fixed design resolution to the window (letterboxed
     // like a video render shown on a canvas).
     uint8_t ui_scale = 0;
+    // How quality changes reach the worker: 0 = auto, applying them after a
+    // short debounce so a burst of toggles becomes one job; 1 = confirm, where
+    // the workspace only marks changes as pending until the user starts it.
+    uint8_t processing_mode = 0;
     bool unload_after_run = false;
     bool check_updates = true;
     // Translucent, compositor-blurred window (acrylic). Only read at startup,

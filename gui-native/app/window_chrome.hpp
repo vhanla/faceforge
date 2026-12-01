@@ -19,6 +19,8 @@
 // The caller feeds physical-pixel geometry and press events; this module owns
 // only the native calls and the resize cursors.
 
+#include <cstdint>
+
 namespace chrome {
 
 // Which edges of the window a point is within. Combine as a bitmask.
@@ -36,6 +38,13 @@ constexpr float kResizeBorder = 7.0f;
 // Call once after the window and its GL context exist (the GL context is used
 // to recover the native window handle).
 void init();
+
+// Sets the window icon from straight-alpha RGBA pixels. The window is created
+// before the app has an icon and the vendored engine does not wrap this, so the
+// entry point decodes the embedded PNG and calls this once after init(). On
+// Linux it writes _NET_WM_ICON directly (task bar, Alt+Tab, window rules); on
+// Windows it goes through glfwSetWindowIcon.
+void set_icon(const uint8_t* rgba, int width, int height);
 
 // True when the platform runs the window move/resize itself (Windows via
 // WM_NCHITTEST, X11 via _NET_WM_MOVERESIZE). When false the caller must keep

@@ -30,6 +30,9 @@ constexpr int kMaxFaces = 32;
 constexpr int kMaxIdentities = 256;
 constexpr int kHistoryCap = 16;
 constexpr float kPreviewLongSide = 640.0f;
+// Auto mode waits this long after the last quality change before starting a
+// job, so toggling several options produces one run instead of one per click.
+constexpr int64_t kProcessDebounceNs = 350'000'000;
 constexpr int kPatchLevels = 2;
 constexpr int kFullLevel = 0;
 constexpr int kPreviewLevel = 1;
@@ -169,6 +172,9 @@ struct App {
     // scaling), 2 = fit a fixed design resolution to the window (letterboxed).
     // Applied live by the entry point every frame; persisted in the settings.
     uint8_t ui_scale = 0;
+    // How quality changes reach the worker: 0 = auto (debounced, default) and
+    // 1 = confirm (only the explicit Process action runs). Persisted.
+    uint8_t processing_mode = 0;
     // Persisted acrylic/translucent-window preference. It is applied when the
     // window is created, so changing it needs an application restart.
     bool acrylic = true;
@@ -325,9 +331,20 @@ struct App {
     // (cosine similarity of the ArcFace embeddings above `threshold`).
     bool faceInLibrary(int faceIndex, float threshold = 0.5f) const;
 
+    // Starts a full reprocess now. Clears any pending debounced work.
     void processAll();
     void processOne(int index);
     void recompose();
+    // Called after a quality option changes. In auto mode it schedules one
+    // reprocess once the user stops changing things; in confirm mode it only
+    // marks the workspace as having unapplied changes. Never starts a job
+    // directly, so toggling several checkboxes coalesces into one run.
+    void requestProcess();
+    // True while quality changes have not been processed yet (confirm mode).
+    bool hasPendingChanges() const { return pending_changes_; }
+    // Cooperative interrupt: the worker stops between faces/stages and the
+    // result is left untouched. Queued work is dropped.
+    void cancelJob();
 
     void setFaceSelected(int index, bool on);
     void toggleFace(int index);
@@ -532,6 +549,14 @@ private:
 
     JobKind queued_job_ = JobKind::None;
     int queued_arg_ = -1;
+
+    // Debounce state for requestProcess() (UI thread only).
+    bool pending_changes_ = false;
+    int64_t last_change_ns_ = 0;
+    // Set by cancelJob(), polled by the worker between stages and faces.
+    std::atomic<bool> cancel_{false};
+    std::atomic<bool> job_cancelled_{false};
+    bool cancelRequested();
 
     // Result handoff from the worker; taken on the UI thread in poll().
     std::vector<uint8_t> pending_result_;

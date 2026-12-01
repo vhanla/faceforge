@@ -8,6 +8,27 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Added
+
+- **Processing mode** in Settings. *Auto* (default) applies quality changes once
+  you stop adjusting them: the changes are debounced so several toggles become a
+  single pass instead of one job per click. *Confirm* leaves the changes pending
+  until you start them, and the Output action reads *Process changes*.
+- The same action becomes *Stop* while a job runs and interrupts it between
+  faces or stages, keeping the current result. Pending/queued work is dropped.
+- The C ABI adds `ff_image_decode_rgba`, which keeps the alpha channel
+  (`FF_ABI_VERSION` 7).
+
+### Fixed
+
+- Window chrome works in the AppImage again: the distro GLFW 3.3 has no runtime
+  platform query, and the fallback wrongly assumed Wayland whenever
+  `WAYLAND_DISPLAY` was set, which disabled native drag, resize and
+  double-click on a Wayland desktop (the app runs through XWayland).
+- The window now publishes the FaceForge icon (`_NET_WM_ICON` on X11,
+  `WM_SETICON` on Windows) from an embedded PNG, so Alt+Tab and the task bar no
+  longer fall back to a generic X11 icon.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

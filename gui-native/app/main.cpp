@@ -11,6 +11,7 @@
 // dirty flags and generations change.
 
 #include "app.hpp"
+#include "app_icon.hpp"
 #include "config.hpp"
 #include "ui_faceforge.hpp"
 #include "video.hpp"
@@ -396,6 +397,19 @@ void sync_textures(OpenGL3Backend& backend, app::App& app, UIState& st) {
     }
 }
 
+// The window is created undecorated by the platform layer, and the program
+// usually starts in a writable data directory, so the desktop entry alone does
+// not give the window an icon: set it from the embedded PNG, keeping its
+// transparency so the rounded mark does not sit on a black tile.
+void set_window_icon() {
+    std::vector<uint8_t> rgba;
+    int32_t w = 0, h = 0;
+    std::string err;
+    if (!ff::decodeRgba(kAppIconPng, static_cast<int32_t>(kAppIconPngSize), rgba, &w, &h, &err))
+        return;
+    chrome::set_icon(rgba.data(), w, h);
+}
+
 void sync_video_textures(OpenGL3Backend& backend, app::Video& video, UIState& st) {
     if (video.cur_dirty) {
         video.cur_dirty = false;
@@ -661,6 +675,7 @@ int main(int argc, char** argv) {
     // Native window chrome (edge resize, snapping, caption drag). No-op on
     // Wayland, which keeps the manual grip fallback below.
     chrome::init();
+    set_window_icon();
 
     UIContext ui;
     bool prev_mouse_down = false;

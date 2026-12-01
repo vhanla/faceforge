@@ -357,10 +357,12 @@ the right.
    defaults to `<export folder>/<target stem>_faceforge.png`, where the export
    folder comes from the settings file or `--export-dir` (the target's own
    folder when it is empty). `Process all` reprocesses every face and `Clear`
-   unloads the target.
+   unloads the target. While a job runs the same button becomes `Stop`, which
+   interrupts it between faces and leaves the current result untouched.
 9. **Settings and About.** Both open as modal dialogs from the left rail.
    `Settings` holds only rarely-changed options: application theme, interface
-   scaling, compute device (`Auto`, `CUDA`, `CPU`), models folder, *Unload models between runs*,
+   scaling, processing mode (`Auto` or `Confirm`), compute device (`Auto`, `CUDA`,
+   `CPU`), models folder, *Unload models between runs*,
    *Check GitHub releases* and *Acrylic background* (applied on the next
    launch). It also shows the active engine and saves the config when you press
    *Done*. The enhancer, mouth restoration, fast preview and canvas overlay
@@ -404,12 +406,21 @@ accepts a semicolon-separated list (e.g.
 ## Settings, folders and updates
 
 The Settings dialog intentionally contains only options that are changed once:
-the theme, the interface scaling mode, the execution provider, the models
-folder, unloading sessions between runs, the release-check preference and the
-acrylic background. The
+the theme, the interface scaling mode, the processing mode, the execution
+provider, the models folder, unloading sessions between runs, the release-check
+preference and the acrylic background. The
 temporary and export folders are not exposed there; they are read from the
 settings file and the CLI. The frequently used quality controls stay in the
-editor and video panels. About shows the version (baked in at build time,
+editor and video panels.
+
+*Processing* chooses how those quality controls reach the worker. **Auto** (the
+default) applies them once you stop adjusting them: changes are debounced for a
+fraction of a second, so ticking several options starts one pass instead of one
+per click. **Confirm** only marks the workspace as having unapplied changes and
+highlights the action in the Output panel; nothing runs until you press it. The
+same action reads `Process changes` then, and `Stop` while a job runs.
+
+About shows the version (baked in at build time,
 `-DFACEFORGE_VERSION`; release packages report their tag), the app tagline, the
 native UI/core notes and a link to `https://github.com/vhanla/faceforge`.
 
@@ -448,6 +459,7 @@ Settings are saved as JSON:
   "temp_dir": "/mnt/work/faceforge-cache",
   "export_dir": "/home/me/Pictures/faceforge",
   "ui_scale": 0,
+  "processing_mode": 0,
   "unload_after_run": false,
   "check_updates": true,
   "acrylic": true,

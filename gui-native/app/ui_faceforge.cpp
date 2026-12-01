@@ -610,7 +610,7 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     if (ui_combo(a, ctx, combo, kEnhancers, 2, &enhancer_index, &t)) {
         if (app) {
             app->enhancer = static_cast<app::Enhancer>(enhancer_index);
-            app->processAll();
+            app->requestProcess();
         }
     }
 
@@ -623,12 +623,18 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     ui_checkbox(a, ctx, x + 24.0f, qy + 131.0f, "Fast preview (downscaled)", &fast, &t);
     ui_checkbox(a, ctx, x + 24.0f, qy + 159.0f, "Unload models between runs", &unload, &t);
     if (app) {
-        if (restore != app->restore_mouth) { app->restore_mouth = restore; app->processAll(); }
+        if (restore != app->restore_mouth) {
+            app->restore_mouth = restore;
+            app->requestProcess();
+        }
         if (grain != (app->grain_match > 0)) {
             app->grain_match = grain ? 100 : 0;
-            app->processAll();
+            app->requestProcess();
         }
-        if (fast != app->fast_preview) { app->fast_preview = fast; app->processAll(); }
+        if (fast != app->fast_preview) {
+            app->fast_preview = fast;
+            app->requestProcess();
+        }
         if (unload != app->unload_after_run) { app->unload_after_run = unload; app->markConfigDirty(); }
     }
 
@@ -688,7 +694,7 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
         if (app) {
             app->upscale_scale = up_scales[up_idx];
             app->upscale_target_h = up_targets[up_idx];
-            app->processAll();
+            app->requestProcess();
         }
     }
 
@@ -879,9 +885,24 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
                             t.bg_control, 7.0f, 18.0f, 14.0f, true, tone_control_text(t))) {
         if (app) app->copyResult();
     }
-    if (ui_button_icon_text(a, ctx, Rect{x + 21.0f, oy2 + 112.0f, 149.0f, 38.0f}, ICON_PLAY_FILLED, "Process all",
-                            t.bg_control, 7.0f, 18.0f, 14.0f, true, tone_control_text(t), t.accent)) {
-        if (app) app->processAll();
+    // While a job runs the same slot interrupts it; otherwise it starts the
+    // pending run, highlighted when confirm mode has left changes unapplied.
+    {
+        const Rect run_r{x + 21.0f, oy2 + 112.0f, 149.0f, 38.0f};
+        const bool job_busy = app && app->busy();
+        const bool pending = app && app->hasPendingChanges();
+        if (job_busy) {
+            if (ui_button_icon_text(a, ctx, run_r, ICON_X, "Stop", t.danger, 7.0f, 18.0f,
+                                    14.0f, true, t.on_accent)) {
+                if (app) app->cancelJob();
+            }
+        } else if (ui_button_icon_text(a, ctx, run_r, ICON_PLAY_FILLED,
+                                       pending ? "Process changes" : "Process all",
+                                       pending ? t.accent_dim : t.bg_control, 7.0f, 18.0f,
+                                       13.5f, true,
+                                       pending ? t.on_accent : tone_control_text(t), t.accent)) {
+            if (app) app->processAll();
+        }
     }
     if (ui_button_icon_text(a, ctx, Rect{x + 182.0f, oy2 + 112.0f, 84.0f, 38.0f}, ICON_TRASH, "Clear",
                             t.bg_control, 7.0f, 18.0f, 14.0f, true, tone_control_text(t))) {
@@ -2529,11 +2550,17 @@ void status_bar(Arena* a, UIContext* ctx, UIState* state) {
         if (busy && app) {
             msg = arena_fmt(a, "%s \xC2\xB7 %s \xC2\xB7 %d%%", app->statusText().c_str(),
                             app::stageText(app->stage()), app->progressPermille() / 10);
+        } else if (app && app->processing_mode == 1 && app->hasPendingChanges()) {
+            msg = "Unapplied changes - press Process";
         }
     }
     ui_text(a, ctx, 26.0f, bar.y + 6.0f,
             ui_text_ellipsized(a, msg, 12.0f, 0, msg_max),
-            err ? t.danger : t.text_muted, 12.0f);
+            err ? t.danger
+                : ((!busy && app && app->processing_mode == 1 && app->hasPendingChanges())
+                       ? t.accent
+                       : t.text_muted),
+            12.0f);
 
     if (show_badge) {
         const Rect badge_r{(W - badge_w) * 0.5f, bar.y + 4.0f, badge_w, 18.0f};
@@ -2592,7 +2619,7 @@ void settings_modal(Arena* a, UIContext* ctx, UIState* state) {
     ui_rect(a, ctx, Rect{0, 0, W, H}, Color{0, 0, 0, 0x85});
 
     const float modal_w = 440.0f;
-    const float modal_h = 456.0f;
+    const float modal_h = 502.0f;
     const Rect modal{(W - modal_w) * 0.5f, (H - modal_h) * 0.5f, modal_w, modal_h};
 
     ui_rect(a, ctx, modal, t.bg_panel, 10.0f);
@@ -2633,6 +2660,29 @@ void settings_modal(Arena* a, UIContext* ctx, UIState* state) {
         }
     }
     row_y += 46.0f;
+
+    // How quality changes reach the worker. Auto debounces them; Confirm only
+    // marks them pending so the Process action decides when to spend the GPU.
+    ui_text(a, ctx, modal.x + 20.0f, row_y + 4.0f, "Processing", t.text, 14.0f, 2);
+    static const char* kProcessingModes[] = {"Auto (after a pause)", "Confirm manually"};
+    int mode_idx = state->app ? std::clamp(static_cast<int>(state->app->processing_mode), 0, 1) : 0;
+    const Rect mode_combo{modal.x + modal.w - 224.0f, row_y, 204.0f, 32.0f};
+    if (ui_combo(a, ctx, mode_combo, kProcessingModes, 2, &mode_idx, &t)) {
+        if (state->app) {
+            state->app->processing_mode = static_cast<uint8_t>(mode_idx);
+            state->app->markConfigDirty();
+            // Switching back to auto should not strand pending changes.
+            if (mode_idx == 0 && state->app->hasPendingChanges()) {
+                state->app->requestProcess();
+            }
+        }
+    }
+    row_y += 30.0f;
+    ui_text(a, ctx, modal.x + 40.0f, row_y,
+            mode_idx == 0 ? "Quality changes apply once you stop adjusting them"
+                          : "Quality changes wait for the Process button",
+            t.text_dim, 12.0f, 2);
+    row_y += 30.0f;
 
     ui_text(a, ctx, modal.x + 20.0f, row_y + 4.0f, "Compute device", t.text, 14.0f, 2);
     static const char* kDevices[] = {"Auto (GPU first)", "CUDA", "CPU"};

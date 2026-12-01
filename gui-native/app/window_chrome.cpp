@@ -12,6 +12,7 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #elif defined(__linux__) && defined(AMUIE_HAVE_X11)
 #define GLFW_EXPOSE_NATIVE_X11
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #endif
 
@@ -20,7 +21,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <vector>
 
 // glfwGetPlatform / GLFW_PLATFORM_* / the directional resize cursors exist from
 // GLFW 3.4; the 3.3 distro package does not have them. Mirror the engine check.
@@ -65,9 +68,12 @@ bool is_native() {
 #if CHROME_GLFW_HAS_PLATFORM
     return glfwGetPlatform() == GLFW_PLATFORM_X11;
 #else
-    // GLFW 3.3 has no runtime platform query; X11 is the default when DISPLAY
-    // is set and Wayland is not explicitly requested.
-    return std::getenv("DISPLAY") != nullptr && std::getenv("WAYLAND_DISPLAY") == nullptr;
+    // GLFW 3.3 has no runtime platform query and no Wayland backend at all
+    // (3.4 added it), so an existing window is X11 whenever DISPLAY is set.
+    // Do not test WAYLAND_DISPLAY here: on a Wayland desktop the app still runs
+    // through XWayland, and the distro GLFW 3.3 reports no platform, which used
+    // to disable the native move/resize path in the AppImage.
+    return std::getenv("DISPLAY") != nullptr;
 #endif
 #else
     return false;
@@ -221,6 +227,44 @@ void init() {
 }
 
 bool native_chrome() { return is_native(); }
+
+void set_icon(const uint8_t* rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0) return;
+#if defined(_WIN32)
+    GLFWwindow* window = glfwGetCurrentContext();
+    if (!window) return;
+    GLFWimage image;
+    image.width = width;
+    image.height = height;
+    image.pixels = const_cast<unsigned char*>(rgba);
+    glfwSetWindowIcon(window, 1, &image);
+#elif defined(__linux__) && defined(AMUIE_HAVE_X11)
+    if (!g_display || !g_xid) return;
+    // _NET_WM_ICON is a CARDINAL array of width, height and ARGB pixels. Xlib
+    // takes an array of longs for format 32 on LP64, so build that directly.
+    const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    std::vector<unsigned long> data(pixels + 2);
+    data[0] = static_cast<unsigned long>(width);
+    data[1] = static_cast<unsigned long>(height);
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint8_t* p = rgba + i * 4;
+        data[i + 2] = (static_cast<unsigned long>(p[3]) << 24) |
+                      (static_cast<unsigned long>(p[0]) << 16) |
+                      (static_cast<unsigned long>(p[1]) << 8) |
+                      static_cast<unsigned long>(p[2]);
+    }
+    const Atom atom = XInternAtom(g_display, "_NET_WM_ICON", False);
+    if (atom == None) return;
+    XChangeProperty(g_display, g_xid, atom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(data.data()),
+                    static_cast<int>(data.size()));
+    XFlush(g_display);
+#else
+    (void)width;
+    (void)height;
+    (void)rgba;
+#endif
+}
 
 void set_caption_region(float x, float y, float w, float h) {
 #if defined(_WIN32)

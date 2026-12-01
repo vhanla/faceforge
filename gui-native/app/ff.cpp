@@ -42,6 +42,21 @@ Image Image::decode(const uint8_t* bytes, int32_t size, std::string* err) {
     return im;
 }
 
+bool decodeRgba(const uint8_t* bytes, int32_t size, std::vector<uint8_t>& out, int32_t* width,
+                int32_t* height, std::string* err) {
+    uint8_t* data = nullptr;
+    int32_t w = 0, h = 0, stride = 0;
+    if (ff_image_decode_rgba(bytes, size, &data, &w, &h, &stride) != FF_OK || !data) {
+        setErr(err, "could not decode image");
+        return false;
+    }
+    out.assign(data, data + static_cast<size_t>(stride) * static_cast<size_t>(h));
+    ff_image_free(data);
+    if (width) *width = w;
+    if (height) *height = h;
+    return true;
+}
+
 Image Image::clone(std::string* err) const {
     uint8_t* out = nullptr;
     int32_t out_stride = 0;

@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define FF_ABI_VERSION 6
+#define FF_ABI_VERSION 7
 
 /* Return codes */
 #define FF_OK 0
@@ -228,6 +228,12 @@ int32_t ff_image_save(const char* path, const uint8_t* bgr, int32_t width,
  * ff_image_resize produces a bilinear resample with stride == new_w * 3. */
 int32_t ff_image_decode(const uint8_t* data, int32_t size, uint8_t** out_bgr,
                         int32_t* out_width, int32_t* out_height, int32_t* out_stride);
+/* Same as ff_image_decode but keeps the alpha channel: the result is straight
+ * (non-premultiplied) RGBA with stride == width * 4. Sources without an alpha
+ * channel get 255. Handy for window icons and other UI assets. */
+int32_t ff_image_decode_rgba(const uint8_t* data, int32_t size, uint8_t** out_rgba,
+                             int32_t* out_width, int32_t* out_height,
+                             int32_t* out_stride);
 int32_t ff_image_encode_png(const uint8_t* bgr, int32_t width, int32_t height,
                             int32_t stride, uint8_t** out_data, int32_t* out_size);
 int32_t ff_image_resize(const uint8_t* bgr, int32_t width, int32_t height,

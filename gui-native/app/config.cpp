@@ -199,6 +199,9 @@ bool load(const std::string& path, Values& out) {
     if (number("ui_scale", lv)) {
         out.ui_scale = static_cast<uint8_t>(std::clamp<long long>(lv, 0, 2));
     }
+    if (number("processing_mode", lv)) {
+        out.processing_mode = static_cast<uint8_t>(std::clamp<long long>(lv, 0, 1));
+    }
     if (number("update_interval_hours", lv)) {
         out.update_interval_hours =
             static_cast<uint32_t>(std::clamp<long long>(lv, 1, 24 * 365));
@@ -225,6 +228,7 @@ bool save(const std::string& path, const Values& v) {
     o << "  \"output_dir\": \"" << escape(v.output_dir) << "\",\n";
     o << "  \"faces_dir\": \"" << escape(v.faces_dir) << "\",\n";
     o << "  \"ui_scale\": " << static_cast<int>(v.ui_scale) << ",\n";
+    o << "  \"processing_mode\": " << static_cast<int>(v.processing_mode) << ",\n";
     o << "  \"unload_after_run\": " << (v.unload_after_run ? "true" : "false") << ",\n";
     o << "  \"check_updates\": " << (v.check_updates ? "true" : "false") << ",\n";
     o << "  \"acrylic\": " << (v.acrylic ? "true" : "false") << ",\n";

@@ -119,6 +119,7 @@ void App::loadConfig(const std::string& path) {
     unload_after_run = settings.unload_after_run;
     check_updates = settings.check_updates;
     ui_scale = settings.ui_scale > 2 ? 0 : settings.ui_scale;
+    processing_mode = settings.processing_mode > 1 ? 0 : settings.processing_mode;
     acrylic = settings.acrylic;
     update_interval_hours = settings.update_interval_hours;
     last_update_check = settings.last_update_check;
@@ -153,6 +154,7 @@ void App::saveConfig() {
     settings.unload_after_run = unload_after_run;
     settings.check_updates = check_updates;
     settings.ui_scale = ui_scale;
+    settings.processing_mode = processing_mode;
     settings.acrylic = acrylic;
     settings.update_interval_hours = update_interval_hours;
     settings.last_update_check = last_update_check;
@@ -309,7 +311,40 @@ void App::selectDefaultIdentity(int index) {
     spawnJob(JobKind::ProcessAll, -1);
 }
 
-void App::processAll() { spawnJob(JobKind::ProcessAll, -1); }
+void App::processAll() {
+    pending_changes_ = false;
+    spawnJob(JobKind::ProcessAll, -1);
+}
+
+void App::requestProcess() {
+    // Nothing to reprocess without a target; the next load picks the options up
+    // anyway, so an unapplied marker here would never clear.
+    if (!base.valid()) {
+        pending_changes_ = false;
+        return;
+    }
+    pending_changes_ = true;
+    last_change_ns_ = ff::nowNs();
+    // Confirm mode waits for processAll(); poll() never auto-starts it.
+}
+
+void App::cancelJob() {
+    if (!busy()) return;
+    // Drop queued follow-up work and debounced changes so cancelling really
+    // stops the pipeline instead of immediately restarting the coalesced job.
+    queued_job_ = JobKind::None;
+    queued_arg_ = -1;
+    pending_changes_ = false;
+    cancel_.store(true, std::memory_order_release);
+}
+
+bool App::cancelRequested() {
+    if (!cancel_.load(std::memory_order_acquire)) return false;
+    job_cancelled_.store(true, std::memory_order_release);
+    job_error_.clear();
+    return true;
+}
+
 void App::processOne(int index) { spawnJob(JobKind::ProcessOne, index); }
 void App::recompose() { spawnJob(JobKind::Compose, -1); }
 
@@ -1324,6 +1359,8 @@ void App::spawnJob(JobKind kind, int arg) {
     job_unload_ = unload_after_run;
 
     job_error_.clear();
+    cancel_.store(false, std::memory_order_relaxed);
+    job_cancelled_.store(false, std::memory_order_relaxed);
     job_done_.store(false, std::memory_order_release);
     job_ok_.store(false, std::memory_order_release);
     job_kind_plain_ = kind;
@@ -1348,6 +1385,7 @@ bool App::runJob(JobKind kind) {
 
     bool added = false;
     if (!drainPendingIdentities(&added)) return false;
+    if (cancelRequested()) return false;
 
     switch (kind) {
         case JobKind::Init:
@@ -1406,10 +1444,20 @@ void App::poll() {
     // Persist faces the worker queued for the library before any UI interaction
     // this frame, so indices stay aligned and nothing is lost.
     persistPendingFaces();
+
+    // Auto mode: debounce quality changes and wait for the worker to be free,
+    // so a burst of toggles becomes a single job. Confirm mode never gets here
+    // because requestProcess() only marks the changes as pending.
+    if (processing_mode == 0 && pending_changes_ && !busy() && base.valid() &&
+        ff::nowNs() - last_change_ns_ >= kProcessDebounceNs) {
+        processAll();
+    }
+
     if (!working_.load(std::memory_order_acquire)) return;
     if (!job_done_.load(std::memory_order_acquire)) return;
 
     const bool ok = job_ok_.load(std::memory_order_acquire);
+    const bool cancelled = job_cancelled_.load(std::memory_order_acquire);
     const JobKind kind = job_kind_plain_;
 
     if (ok) {
@@ -1420,6 +1468,12 @@ void App::poll() {
         stage_value_.store(static_cast<uint32_t>(Stage::Done), std::memory_order_relaxed);
         progress_value_.store(1000, std::memory_order_relaxed);
         setStatus("Ready", false);
+    } else if (cancelled) {
+        setStatus("Cancelled", false);
+        stage_value_.store(static_cast<uint32_t>(Stage::Idle), std::memory_order_relaxed);
+        progress_value_.store(0, std::memory_order_relaxed);
+        pending_export_ = ExportKind::None;
+        export_path_.clear();
     } else {
         setStatus(job_error_.empty() ? "Processing failed" : job_error_, true);
         pending_export_ = ExportKind::None;
@@ -1640,6 +1694,7 @@ bool App::swapAll() {
     const int64_t t0 = ff::nowNs();
     int done = 0;
     for (int i = 0; i < face_count; ++i) {
+        if (cancelRequested()) return false;
         if (!sel[i] || patchFresh(i)) continue;
         if (!swapOneFace(i)) return false;
         done++;
@@ -1746,6 +1801,9 @@ bool App::composeResult() {
     }
 
     for (int i : active) {
+        // The two Images own ping/pong from here on, so returning lets them
+        // release the buffers.
+        if (cancelRequested()) return false;
         const Patch& p = patches[proc_level][i];
         if (!ff::pastePatch(cur, p.img, p.matrix, &next)) {
             return jobFail("Patch paste failed");

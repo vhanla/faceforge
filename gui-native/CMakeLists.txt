@@ -48,6 +48,26 @@ endif()
 set(AMUIE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/amuie")
 set(FACEFORGE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+# ---- Window icon -----------------------------------------------------------
+# Embed the packaged PNG so Alt+Tab, the task bar and the window manager picker
+# show the FaceForge mark no matter which directory the app runs from (the
+# AppImage starts in a per-user data folder). Reconfigure when the PNG changes.
+set(FF_ICON_PNG "${FACEFORGE_ROOT}/packaging/icons/faceforge.png")
+if(EXISTS "${FF_ICON_PNG}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FF_ICON_PNG}")
+    file(READ "${FF_ICON_PNG}" _ff_icon_hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ff_icon_bytes "${_ff_icon_hex}")
+    set(FF_ICON_SOURCE "${CMAKE_BINARY_DIR}/faceforge_app_icon.cpp")
+    file(WRITE "${FF_ICON_SOURCE}"
+        "// Generated from packaging/icons/faceforge.png. Do not edit.\n"
+        "#include <cstddef>\n"
+        "#include \"app_icon.hpp\"\n"
+        "const unsigned char kAppIconPng[] = {${_ff_icon_bytes}};\n"
+        "const size_t kAppIconPngSize = sizeof(kAppIconPng);\n")
+else()
+    message(FATAL_ERROR "Application icon not found at ${FF_ICON_PNG}")
+endif()
+
 # ---- AMUIE: vendored engine + widgets + OpenGL backend ---------------------
 add_library(amuie STATIC
     "${AMUIE_DIR}/core/font.cpp"
@@ -146,6 +166,7 @@ endif()
 add_executable(faceforge-gui
     "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/window_chrome.cpp"
+    "${FF_ICON_SOURCE}"
 )
 target_include_directories(faceforge-gui PRIVATE "${FACEFORGE_ROOT}/core/include")
 target_link_libraries(faceforge-gui PRIVATE faceforge-ui "${FACEFORGE_LIB}")

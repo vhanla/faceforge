@@ -834,6 +834,53 @@ int32_t ff_image_decode(const uint8_t* data, int32_t size, uint8_t** out_bgr,
     }
 }
 
+int32_t ff_image_decode_rgba(const uint8_t* data, int32_t size, uint8_t** out_rgba,
+                             int32_t* out_width, int32_t* out_height,
+                             int32_t* out_stride) {
+    if (!data || size <= 0 || !out_rgba || !out_width || !out_height || !out_stride)
+        return FF_ERR_INVALID;
+    try {
+        const std::vector<uint8_t> bytes(data, data + size);
+        cv::Mat img = cv::imdecode(bytes, cv::IMREAD_UNCHANGED);
+        if (img.empty()) return FF_ERR_IO;
+        if (img.depth() != CV_8U) return FF_ERR_UNSUPPORTED;
+        if (!img.isContinuous()) img = img.clone();
+        const int channels = img.channels();
+        if (channels != 1 && channels != 3 && channels != 4) return FF_ERR_UNSUPPORTED;
+        const int w = img.cols;
+        const int h = img.rows;
+        const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+        auto* buf = static_cast<uint8_t*>(std::malloc(n));
+        if (!buf) return FF_ERR_NOMEM;
+        const uint8_t* src = img.data;
+        for (size_t i = 0, count = static_cast<size_t>(w) * static_cast<size_t>(h);
+             i < count; ++i) {
+            uint8_t* dst = buf + i * 4;
+            if (channels == 4) {
+                dst[0] = src[i * 4 + 2];
+                dst[1] = src[i * 4 + 1];
+                dst[2] = src[i * 4 + 0];
+                dst[3] = src[i * 4 + 3];
+            } else if (channels == 3) {
+                dst[0] = src[i * 3 + 2];
+                dst[1] = src[i * 3 + 1];
+                dst[2] = src[i * 3 + 0];
+                dst[3] = 255;
+            } else {
+                dst[0] = dst[1] = dst[2] = src[i];
+                dst[3] = 255;
+            }
+        }
+        *out_rgba = buf;
+        *out_width = w;
+        *out_height = h;
+        *out_stride = w * 4;
+        return FF_OK;
+    } catch (const std::exception&) {
+        return FF_ERR_RUNTIME;
+    }
+}
+
 int32_t ff_image_encode_png(const uint8_t* bgr, int32_t width, int32_t height,
                             int32_t stride, uint8_t** out_data, int32_t* out_size) {
     if (!bgr || width <= 0 || height <= 0 || !out_data || !out_size)
