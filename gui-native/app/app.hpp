@@ -165,6 +165,10 @@ struct App {
     bool show_settings = false;
     bool show_about = false;
     bool check_updates = true;
+    // Interface scaling: 0 follow the display DPI (default), 1 = 100% (no DPI
+    // scaling), 2 = fit a fixed design resolution to the window (letterboxed).
+    // Applied live by the entry point every frame; persisted in the settings.
+    uint8_t ui_scale = 0;
     // Persisted acrylic/translucent-window preference. It is applied when the
     // window is created, so changing it needs an application restart.
     bool acrylic = true;

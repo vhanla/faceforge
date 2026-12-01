@@ -383,8 +383,9 @@ accepts a semicolon-separated list (e.g.
 ## Settings, folders and updates
 
 The Settings dialog intentionally contains only options that are changed once:
-the theme, the execution provider, the models folder, unloading sessions
-between runs, the release-check preference and the acrylic background. The
+the theme, the interface scaling mode, the execution provider, the models
+folder, unloading sessions between runs, the release-check preference and the
+acrylic background. The
 temporary and export folders are not exposed there; they are read from the
 settings file and the CLI. The frequently used quality controls stay in the
 editor and video panels. About shows the app tagline, the native UI/core notes
@@ -424,6 +425,7 @@ Settings are saved as JSON:
   "models_dir": "models",
   "temp_dir": "/mnt/work/faceforge-cache",
   "export_dir": "/home/me/Pictures/faceforge",
+  "ui_scale": 0,
   "unload_after_run": false,
   "check_updates": true,
   "acrylic": true,
@@ -439,6 +441,24 @@ defaults, so older files keep working. The file is written when you press
 The light/dark theme and acrylic are decided at startup: the theme is per
 session (`--light` or `F2`), and an acrylic change takes effect on the next
 launch.
+
+### Interface scaling
+
+The UI is rendered at a device scale so it stays crisp on HiDPI displays.
+Settings offers three modes, also selectable with `--ui-scale`:
+
+- **High DPI (auto)** (default, `ui_scale: 0`): follow the display's device
+  pixel ratio. The scale is re-detected every frame, so moving the window to a
+  monitor with a different scale (or changing the desktop scale) applies
+  immediately.
+- **100% (no scaling)** (`ui_scale: 1`): one framebuffer pixel per logical
+  pixel. The UI is physically smaller on HiDPI screens and the logical canvas
+  is the full framebuffer.
+- **Fit to window** (`ui_scale: 2`): render the fixed design resolution and
+  scale it uniformly to fit the window, centered with letterbox bars, like
+  watching a video render on a canvas.
+
+The mode is stored in the settings file and applied live.
 
 ### CLI and environment
 
@@ -458,6 +478,7 @@ config file, which wins over the defaults.
 | `--save FILE` | — | path shown in the output field |
 | `--video [FILE]` | `FACEFORGE_VIDEO` | open the video workspace |
 | `--light` | — | start with the light theme |
+| `--ui-scale dpi\|off\|fit` | — | interface scaling (default `dpi`) |
 | `--acrylic` / `--no-acrylic` | `FACEFORGE_ACRYLIC` | translucent window over a blurred desktop |
 | `--no-update-check` / `--check-updates` | `FACEFORGE_CHECK_UPDATES` | persisted release-check preference |
 | — | `FACEFORGE_UPDATE_INTERVAL_HOURS` | persisted check interval |

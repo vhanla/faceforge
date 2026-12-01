@@ -196,6 +196,9 @@ bool load(const std::string& path, Values& out) {
     if (const bool* b = boolean("check_updates")) out.check_updates = *b;
     if (const bool* b = boolean("acrylic")) out.acrylic = *b;
     long long lv = 0;
+    if (number("ui_scale", lv)) {
+        out.ui_scale = static_cast<uint8_t>(std::clamp<long long>(lv, 0, 2));
+    }
     if (number("update_interval_hours", lv)) {
         out.update_interval_hours =
             static_cast<uint32_t>(std::clamp<long long>(lv, 1, 24 * 365));
@@ -221,6 +224,7 @@ bool save(const std::string& path, const Values& v) {
     o << "  \"identity_dir\": \"" << escape(v.identity_dir) << "\",\n";
     o << "  \"output_dir\": \"" << escape(v.output_dir) << "\",\n";
     o << "  \"faces_dir\": \"" << escape(v.faces_dir) << "\",\n";
+    o << "  \"ui_scale\": " << static_cast<int>(v.ui_scale) << ",\n";
     o << "  \"unload_after_run\": " << (v.unload_after_run ? "true" : "false") << ",\n";
     o << "  \"check_updates\": " << (v.check_updates ? "true" : "false") << ",\n";
     o << "  \"acrylic\": " << (v.acrylic ? "true" : "false") << ",\n";

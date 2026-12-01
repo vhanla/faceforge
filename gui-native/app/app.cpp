@@ -118,6 +118,7 @@ void App::loadConfig(const std::string& path) {
     output_dir = settings.output_dir;
     unload_after_run = settings.unload_after_run;
     check_updates = settings.check_updates;
+    ui_scale = settings.ui_scale > 2 ? 0 : settings.ui_scale;
     acrylic = settings.acrylic;
     update_interval_hours = settings.update_interval_hours;
     last_update_check = settings.last_update_check;
@@ -148,6 +149,7 @@ void App::saveConfig() {
     settings.faces_dir = faces_dir;
     settings.unload_after_run = unload_after_run;
     settings.check_updates = check_updates;
+    settings.ui_scale = ui_scale;
     settings.acrylic = acrylic;
     settings.update_interval_hours = update_interval_hours;
     settings.last_update_check = last_update_check;

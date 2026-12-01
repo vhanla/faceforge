@@ -24,6 +24,7 @@
 #include "widgets/ui_widgets.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +38,54 @@ namespace {
 
 constexpr int kDesignW = 1532;
 constexpr int kDesignH = 1027;
+
+// Interface scaling modes (persisted as config::Values::ui_scale).
+enum UiScale : uint8_t {
+    kUiScaleDpi = 0,  // follow the display DPI (default)
+    kUiScaleOff = 1,  // 100%: one framebuffer pixel per logical pixel
+    kUiScaleFit = 2,  // scale the design resolution into the window (letterbox)
+};
+
+// Where the UI is drawn and how many framebuffer pixels one logical pixel uses.
+// dpi_x/dpi_y is the detected device scale (framebuffer / window); it is
+// recomputed every frame, so moving the window to a monitor with a different
+// scale takes effect immediately.
+struct ViewTransform {
+    int vx = 0, vy = 0, vw = 0, vh = 0;      // viewport rect (framebuffer px, GL origin)
+    float scale_x = 1.0f, scale_y = 1.0f;    // device px per logical px
+    float dpi_x = 1.0f, dpi_y = 1.0f;        // detected device scale
+    float origin_x = 0.0f, origin_y = 0.0f;  // viewport origin (framebuffer px)
+    float logical_w = 0.0f, logical_h = 0.0f;
+};
+
+ViewTransform compute_view_transform(uint8_t mode, int fb_w, int fb_h, int win_w, int win_h) {
+    ViewTransform v;
+    v.dpi_x = win_w > 0 ? static_cast<float>(fb_w) / static_cast<float>(win_w) : 1.0f;
+    v.dpi_y = win_h > 0 ? static_cast<float>(fb_h) / static_cast<float>(win_h) : 1.0f;
+    v.vw = fb_w;
+    v.vh = fb_h;
+    if (mode == kUiScaleFit) {
+        // Uniformly scale the design resolution to fit, centered, leaving
+        // letterbox bars when the window aspect differs from the design.
+        const float fit = std::min(static_cast<float>(fb_w) / static_cast<float>(kDesignW),
+                                   static_cast<float>(fb_h) / static_cast<float>(kDesignH));
+        v.scale_x = v.scale_y = fit > 0.0f ? fit : 1.0f;
+        v.vw = static_cast<int>(std::lround(static_cast<float>(kDesignW) * v.scale_x));
+        v.vh = static_cast<int>(std::lround(static_cast<float>(kDesignH) * v.scale_y));
+        v.vx = (fb_w - v.vw) / 2;
+        v.vy = (fb_h - v.vh) / 2;
+    } else if (mode == kUiScaleOff) {
+        v.scale_x = v.scale_y = 1.0f;
+    } else {
+        v.scale_x = v.dpi_x;
+        v.scale_y = v.dpi_y;
+    }
+    v.origin_x = static_cast<float>(v.vx);
+    v.origin_y = static_cast<float>(v.vy);
+    v.logical_w = static_cast<float>(v.vw) / v.scale_x;
+    v.logical_h = static_cast<float>(v.vh) / v.scale_y;
+    return v;
+}
 
 struct Options {
     const char* screenshot = nullptr;
@@ -62,6 +111,7 @@ struct Options {
     bool wait_idle = false;
     int width = kDesignW;
     int height = kDesignH;
+    int ui_scale = -1; // -1 = not set on the command line
 };
 
 void print_usage(const char* argv0) {
@@ -86,7 +136,9 @@ void print_usage(const char* argv0) {
         "  --screenshot OUT    render a few frames, write a PPM and exit\n"
         "  --frames N          frames to render before the screenshot (default 3)\n"
         "  --wait              screenshot only once the pipeline goes idle\n"
-        "  --size WxH          initial window size\n",
+        "  --size WxH          initial window size\n"
+        "  --ui-scale MODE     interface scaling: dpi (default), off (100%%) or\n"
+        "                      fit (scale the design to the window)\n",
         argv0);
 }
 
@@ -147,6 +199,20 @@ Options parse_args(int argc, char** argv) {
                     o.height = h;
                 }
             }
+        } else if (std::strcmp(a, "--ui-scale") == 0) {
+            if (const char* v = value(i)) {
+                std::string s = v;
+                for (char& c : s) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                if (s == "dpi" || s == "auto" || s == "0") {
+                    o.ui_scale = kUiScaleDpi;
+                } else if (s == "off" || s == "100" || s == "none" || s == "1") {
+                    o.ui_scale = kUiScaleOff;
+                } else if (s == "fit" || s == "canvas" || s == "2") {
+                    o.ui_scale = kUiScaleFit;
+                }
+            }
         } else if (std::strcmp(a, "--light") == 0) {
             o.light = true;
         } else if (std::strcmp(a, "--acrylic") == 0) {
@@ -190,6 +256,7 @@ void apply_cli(app::App& app, const Options& o) {
     if (!o.temp_dir.empty()) app.temp_dir = o.temp_dir;
     if (!o.export_dir.empty()) app.export_dir = o.export_dir;
     if (!o.provider.empty()) app.provider = config::providerFromName(o.provider);
+    if (o.ui_scale >= 0) app.ui_scale = static_cast<uint8_t>(std::clamp(o.ui_scale, 0, 2));
     if (o.no_update_check) app.check_updates = false;
     if (o.update_explicit) app.check_updates = o.check_updates;
     if (!o.save.empty()) {
@@ -746,12 +813,12 @@ int main(int argc, char** argv) {
         platform::get_window_size(window, &win_w, &win_h);
         if (fb_w <= 0 || fb_h <= 0) continue;
 
-        const double dpi_x = win_w > 0 ? static_cast<double>(fb_w) / win_w : 1.0;
-        const double dpi_y = win_h > 0 ? static_cast<double>(fb_h) / win_h : 1.0;
-        const float scale_x = static_cast<float>(dpi_x);
-        const float scale_y = static_cast<float>(dpi_y);
-        const float logical_w = static_cast<float>(fb_w) / scale_x;
-        const float logical_h = static_cast<float>(fb_h) / scale_y;
+        const ViewTransform view =
+            compute_view_transform(app->ui_scale, fb_w, fb_h, win_w, win_h);
+        const float scale_x = view.scale_x;
+        const float scale_y = view.scale_y;
+        const float logical_w = view.logical_w;
+        const float logical_h = view.logical_h;
 
         double mx = 0.0, my = 0.0;
         platform::get_cursor(window, &mx, &my);
@@ -777,8 +844,12 @@ int main(int argc, char** argv) {
             ui.mouse_x = -1.0f;
             ui.mouse_y = -1.0f;
         } else {
-            ui.mouse_x = static_cast<float>(mx);
-            ui.mouse_y = static_cast<float>(my);
+            // The cursor is in window (logical) coordinates; map it through
+            // the same framebuffer -> logical transform as the viewport.
+            const double fb_mx = mx * view.dpi_x;
+            const double fb_my = my * view.dpi_y;
+            ui.mouse_x = static_cast<float>((fb_mx - view.origin_x) / view.scale_x);
+            ui.mouse_y = static_cast<float>((fb_my - view.origin_y) / view.scale_y);
         }
         ui.mouse_left_down = mouse_down;
         ui.mouse_left_clicked = mouse_clicked;
@@ -928,7 +999,7 @@ int main(int argc, char** argv) {
         const Theme& theme = *ui.theme;
         backend.set_clear_color(theme.bg_window);
         backend.begin_frame(fb_w, fb_h);
-        backend.set_viewport_2d(0, 0, fb_w, fb_h, scale_x, scale_y);
+        backend.set_viewport_2d(view.vx, view.vy, view.vw, view.vh, view.scale_x, view.scale_y);
         dispatch_commands(backend, ui);
         backend.end_frame();
 

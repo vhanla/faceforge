@@ -23,6 +23,10 @@ Released versions match the git tags (`vX.Y.Z`).
 - Quit confirmation when a job is running or the video project has unsaved
   changes; `Ctrl+Q`, the titlebar Close button and the window manager invoke it,
   while `Esc` only closes dialogs or stops playback.
+- High-DPI aware UI with a selectable interface scale: follow the display DPI
+  (default, re-detected when it changes), 100% with no DPI scaling, or fit the
+  fixed design resolution to the window (letterboxed, like a video render on a
+  canvas). Set in Settings or with `--ui-scale`, persisted as `ui_scale`.
 
 ### Changed
 

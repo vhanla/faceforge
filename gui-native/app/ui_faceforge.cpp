@@ -2557,7 +2557,7 @@ void settings_modal(Arena* a, UIContext* ctx, UIState* state) {
     ui_rect(a, ctx, Rect{0, 0, W, H}, Color{0, 0, 0, 0x85});
 
     const float modal_w = 440.0f;
-    const float modal_h = 410.0f;
+    const float modal_h = 456.0f;
     const Rect modal{(W - modal_w) * 0.5f, (H - modal_h) * 0.5f, modal_w, modal_h};
 
     ui_rect(a, ctx, modal, t.bg_panel, 10.0f);
@@ -2580,6 +2580,22 @@ void settings_modal(Arena* a, UIContext* ctx, UIState* state) {
     if (ui_button_icon_text(a, ctx, Rect{modal.x + modal.w - 140.0f, row_y, 120.0f, 32.0f},
                             0, theme_lbl, t.bg_control, 6.0f, 0.0f, 13.0f, true, tone_control_text(t))) {
         state->light_theme = !state->light_theme;
+    }
+    row_y += 46.0f;
+
+    // Interface scaling. Follow the display DPI by default; 100% disables DPI
+    // scaling, and Fit renders the fixed design resolution scaled into the
+    // window (letterboxed), like watching a video render on a canvas.
+    ui_text(a, ctx, modal.x + 20.0f, row_y + 4.0f, "Interface scaling", t.text, 14.0f, 2);
+    static const char* kScaleModes[] = {"High DPI (auto)", "100% (no scaling)",
+                                        "Fit to window"};
+    int scale_idx = state->app ? state->app->ui_scale : 0;
+    const Rect scale_combo{modal.x + modal.w - 224.0f, row_y, 204.0f, 32.0f};
+    if (ui_combo(a, ctx, scale_combo, kScaleModes, 3, &scale_idx, &t)) {
+        if (state->app) {
+            state->app->ui_scale = static_cast<uint8_t>(std::clamp(scale_idx, 0, 2));
+            state->app->markConfigDirty();
+        }
     }
     row_y += 46.0f;
 

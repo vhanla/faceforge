@@ -26,6 +26,10 @@ struct Values {
     // Directory of the persistent face library (Faces page); empty means the
     // default "faces" folder next to this settings file.
     std::string faces_dir;
+    // Interface scaling: 0 = follow the display DPI (default), 1 = 100% with no
+    // DPI scaling, 2 = fit a fixed design resolution to the window (letterboxed
+    // like a video render shown on a canvas).
+    uint8_t ui_scale = 0;
     bool unload_after_run = false;
     bool check_updates = true;
     // Translucent, compositor-blurred window (acrylic). Only read at startup,
