@@ -8,6 +8,8 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Added
 
 - **Processing mode** in Settings. *Auto* (default) applies quality changes once
