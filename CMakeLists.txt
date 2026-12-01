@@ -140,10 +140,19 @@ if(UNIX)
     )
 endif()
 
+# Feathered paste: rectangle-limited versus full-canvas blending.
+add_executable(ffpaste bench/paste_main.cpp)
+target_link_libraries(ffpaste PRIVATE faceforge ${OpenCV_LIBS})
+if(UNIX)
+    set_target_properties(ffpaste PROPERTIES
+        BUILD_RPATH "${FF_ORT_ROOT}/lib;${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
+
 # On Windows the ONNX Runtime and provider DLLs must sit next to the binaries.
 if(WIN32)
     file(GLOB FF_ORT_DLLS "${FF_ORT_ROOT}/lib/*.dll")
-    foreach(_target faceforge ffbench ffblend ffvideo ffblob ffplanes)
+    foreach(_target faceforge ffbench ffblend ffvideo ffblob ffplanes ffpaste)
         # OpenCV ships as a normal imported target, so this copies its runtime
         # DLL next to the executable as well ($<TARGET_RUNTIME_DLLS> needs 3.21).
         add_custom_command(TARGET ${_target} POST_BUILD
@@ -160,7 +169,8 @@ if(WIN32)
     endforeach()
 endif()
 
-install(TARGETS faceforge ffbench ffblend ffvideo ffblob ffplanes RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
+install(TARGETS faceforge ffbench ffblend ffvideo ffblob ffplanes ffpaste
+        RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
 if(WIN32)
     install(FILES ${FF_ORT_DLLS} DESTINATION bin)
 endif()

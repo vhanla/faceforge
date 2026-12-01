@@ -148,6 +148,11 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
 void paste_back(const cv::Mat& target, const cv::Mat& patch, const cv::Mat& matrix,
                 cv::Mat& out);
 
+// Feathered alpha blend of `patch` into `canvas` (already a copy of the base
+// image) with the given opacity. Backs paste_back and the GFPGAN paste.
+void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
+                float blend);
+
 // Enhancers
 int enhance_gfpgan(Engine& e, const cv::Mat& bgr, const std::vector<ff_face>& faces,
                    cv::Mat& out, ff_progress_fn cb, void* user);

@@ -53,26 +53,76 @@ const float kFfhq512[10] = {0.37691676f, 0.46864664f, 0.62285697f, 0.46912813f,
                             0.50123859f, 0.61331904f, 0.39308822f, 0.72541100f,
                             0.61150205f, 0.72490465f};
 
-// Soft mask paste used by the enhancers: warps a white mask back with the same
-// affine matrix, feathers it and alpha-blends the patch.
-void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
-                float blend) {
+// Destination rectangle of `patch` under `inv` (patch -> canvas), grown by
+// `margin` and clipped to the canvas. Empty when the patch misses the canvas.
+cv::Rect patch_dest_rect(const cv::Mat& inv, int patch_w, int patch_h,
+                         const cv::Size& canvas_size, int margin) {
+    double minx = 0.0, miny = 0.0, maxx = 0.0, maxy = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const double px = (i == 1 || i == 3) ? patch_w : 0.0;
+        const double py = (i >= 2) ? patch_h : 0.0;
+        const double x = inv.at<double>(0, 0) * px + inv.at<double>(0, 1) * py +
+                         inv.at<double>(0, 2);
+        const double y = inv.at<double>(1, 0) * px + inv.at<double>(1, 1) * py +
+                         inv.at<double>(1, 2);
+        if (i == 0) {
+            minx = maxx = x;
+            miny = maxy = y;
+        } else {
+            minx = std::min(minx, x);
+            maxx = std::max(maxx, x);
+            miny = std::min(miny, y);
+            maxy = std::max(maxy, y);
+        }
+    }
+    const int x0 = std::max(0, static_cast<int>(std::floor(minx)) - margin);
+    const int y0 = std::max(0, static_cast<int>(std::floor(miny)) - margin);
+    const int x1 = std::min(canvas_size.width,
+                            static_cast<int>(std::ceil(maxx)) + margin + 1);
+    const int y1 = std::min(canvas_size.height,
+                            static_cast<int>(std::ceil(maxy)) + margin + 1);
+    if (x1 <= x0 || y1 <= y0) return cv::Rect();
+    return cv::Rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+// Warps a white mask back with the same affine matrix, feathers it and
+// alpha-blends the patch into `canvas`. All the float work happens inside the
+// patch's destination rectangle: the mask is zero everywhere else, so the rest
+// of the canvas keeps its original bytes.
+//
+// Shifting the matrix by the rectangle origin is exact because warpAffine maps
+// the destination through the inverse: a destination shift composes on the
+// left, whatever the rotation. Verified byte-for-byte against a full-canvas
+// warp over random similarity transforms.
+void paste_feathered(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
+                     float blend) {
     cv::Mat inv;
     cv::invertAffineTransform(matrix, inv);
 
+    // The feather radius is about sqrt(quad area) / 20, and the erode before it
+    // is twice as wide, so a margin of a tenth of the quad side is enough for
+    // the blur to see zeros before the rectangle edge.
+    const double side = std::max(std::abs(inv.at<double>(0, 0) * patch.cols) +
+                                     std::abs(inv.at<double>(0, 1) * patch.rows),
+                                 std::abs(inv.at<double>(1, 0) * patch.cols) +
+                                     std::abs(inv.at<double>(1, 1) * patch.rows));
+    const int margin = std::max(8, static_cast<int>(side / 10.0));
+    const cv::Rect rect = patch_dest_rect(inv, patch.cols, patch.rows, canvas.size(), margin);
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    cv::Mat shifted = inv.clone();
+    shifted.at<double>(0, 2) -= rect.x;
+    shifted.at<double>(1, 2) -= rect.y;
+
     cv::Mat warped_patch, warped_mask;
-    cv::warpAffine(patch, warped_patch, inv, canvas.size(), cv::INTER_LINEAR,
+    cv::warpAffine(patch, warped_patch, shifted, rect.size(), cv::INTER_LINEAR,
                    cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0));
     cv::Mat white(patch.rows, patch.cols, CV_32F, cv::Scalar(255));
-    cv::warpAffine(white, warped_mask, inv, canvas.size(), cv::INTER_LINEAR,
+    cv::warpAffine(white, warped_mask, shifted, rect.size(), cv::INTER_LINEAR,
                    cv::BORDER_CONSTANT, cv::Scalar(0));
 
     warped_mask.setTo(255.0f, warped_mask > 20.0f);
-    double mn, mx;
-    cv::minMaxLoc(warped_mask, &mn, &mx);
-    if (mx < 1.0) return;
-
-    int minx = canvas.cols, miny = canvas.rows, maxx = 0, maxy = 0;
+    int minx = rect.width, miny = rect.height, maxx = -1, maxy = -1;
     for (int y = 0; y < warped_mask.rows; ++y) {
         const float* p = warped_mask.ptr<float>(y);
         for (int x = 0; x < warped_mask.cols; ++x) {
@@ -84,7 +134,7 @@ void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
             }
         }
     }
-    if (maxx <= minx || maxy <= miny) return;
+    if (maxx < minx || maxy < miny) return;
 
     const int mask_size = static_cast<int>(
         std::sqrt(static_cast<double>(maxy - miny) * static_cast<double>(maxx - minx)));
@@ -100,7 +150,7 @@ void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
     cv::Mat mask3;
     cv::cvtColor(warped_mask, mask3, cv::COLOR_GRAY2BGR);
     cv::Mat canvasf, patchf;
-    canvas.convertTo(canvasf, CV_32FC3);
+    canvas(rect).convertTo(canvasf, CV_32FC3);
     warped_patch.convertTo(patchf, CV_32FC3);
 
     cv::Mat merged = mask3.mul(patchf) +
@@ -108,7 +158,7 @@ void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
     if (blend < 0.999f) {
         merged = merged * blend + canvasf * (1.0f - blend);
     }
-    merged.convertTo(canvas, CV_8UC3);
+    merged.convertTo(canvas(rect), CV_8UC3);
 }
 
 // Blends the original mouth region of the aligned original crop back over a
@@ -361,18 +411,9 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
 
     const float* p = outs[0].GetTensorData<float>();
     fake_bgr.create(128, 128, CV_8UC3);
-    for (int y = 0; y < 128; ++y) {
-        uint8_t* row = fake_bgr.ptr<uint8_t>(y);
-        for (int x = 0; x < 128; ++x) {
-            const int i = y * 128 + x;
-            const float r = p[i] * 255.0f;
-            const float g = p[128 * 128 + i] * 255.0f;
-            const float b = p[2 * 128 * 128 + i] * 255.0f;
-            row[x * 3 + 0] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, b)));
-            row[x * 3 + 1] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, g)));
-            row[x * 3 + 2] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, r)));
-        }
-    }
+    // Same [0, 1] scaling and truncation as the Real-ESRGAN output.
+    planes_to_bgr(1, p, 128, 128, fake_bgr.ptr<uint8_t>(0),
+                  static_cast<int>(fake_bgr.step));
     if (e.opt.restore_mouth) {
         restore_mouth(fake_bgr, aligned, matrix, face.kps);
     }
@@ -381,74 +422,17 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
 
 void paste_back(const cv::Mat& target, const cv::Mat& patch, const cv::Mat& matrix,
                 cv::Mat& out) {
+    // The warped patch only covers its own destination rectangle, so the same
+    // feathered blend as the enhancers is used instead of converting the whole
+    // frame to float. The previous version also warped a "fake diff" that
+    // nothing read; it is gone.
     target.copyTo(out);
-    cv::Mat inv;
-    cv::invertAffineTransform(matrix, inv);
+    paste_feathered(out, patch, matrix, 1.0f);
+}
 
-    cv::Mat aligned = warp_face(target, matrix, 128, cv::INTER_LINEAR, cv::BORDER_CONSTANT);
-
-    // fake_diff = mean(abs(fake - aligned), axis=2)
-    cv::Mat diff(128, 128, CV_32F);
-    for (int y = 0; y < 128; ++y) {
-        const uint8_t* a = patch.ptr<uint8_t>(y);
-        const uint8_t* b = aligned.ptr<uint8_t>(y);
-        float* d = diff.ptr<float>(y);
-        for (int x = 0; x < 128; ++x) {
-            const float db = std::abs(static_cast<float>(a[x * 3 + 0]) - b[x * 3 + 0]);
-            const float dg = std::abs(static_cast<float>(a[x * 3 + 1]) - b[x * 3 + 1]);
-            const float dr = std::abs(static_cast<float>(a[x * 3 + 2]) - b[x * 3 + 2]);
-            d[x] = (db + dg + dr) / 3.0f;
-        }
-    }
-    diff.rowRange(0, 2).setTo(0.0f);
-    diff.rowRange(126, 128).setTo(0.0f);
-    diff.colRange(0, 2).setTo(0.0f);
-    diff.colRange(126, 128).setTo(0.0f);
-
-    cv::Mat warped_fake, warped_mask, warped_diff;
-    cv::warpAffine(patch, warped_fake, inv, target.size(), cv::INTER_LINEAR,
-                   cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0));
-    cv::Mat white(128, 128, CV_32F, cv::Scalar(255));
-    cv::warpAffine(white, warped_mask, inv, target.size(), cv::INTER_LINEAR,
-                   cv::BORDER_CONSTANT, cv::Scalar(0));
-    cv::warpAffine(diff, warped_diff, inv, target.size(), cv::INTER_LINEAR,
-                   cv::BORDER_CONSTANT, cv::Scalar(0));
-
-    warped_mask.setTo(255.0f, warped_mask > 20.0f);
-
-    int minx = target.cols, miny = target.rows, maxx = -1, maxy = -1;
-    for (int y = 0; y < warped_mask.rows; ++y) {
-        const float* p = warped_mask.ptr<float>(y);
-        for (int x = 0; x < warped_mask.cols; ++x) {
-            if (p[x] == 255.0f) {
-                minx = std::min(minx, x);
-                maxx = std::max(maxx, x);
-                miny = std::min(miny, y);
-                maxy = std::max(maxy, y);
-            }
-        }
-    }
-    if (maxx < minx || maxy < miny) return;
-
-    const int mask_size = static_cast<int>(
-        std::sqrt(static_cast<double>(maxy - miny) * static_cast<double>(maxx - minx)));
-    int k = std::max(mask_size / 10, 10);
-    cv::Mat kernel = cv::Mat::ones(k, k, CV_8U);
-    cv::erode(warped_mask, warped_mask, kernel);
-
-    k = std::max(mask_size / 20, 5);
-    const int g = 2 * k + 1;
-    cv::GaussianBlur(warped_mask, warped_mask, cv::Size(g, g), 0);
-
-    warped_mask /= 255.0f;
-    cv::Mat mask3;
-    cv::cvtColor(warped_mask, mask3, cv::COLOR_GRAY2BGR);
-    cv::Mat targetf, fakef;
-    target.convertTo(targetf, CV_32FC3);
-    warped_fake.convertTo(fakef, CV_32FC3);
-    cv::Mat merged = mask3.mul(fakef) +
-                     (cv::Scalar::all(1.0) - mask3).mul(targetf);
-    merged.convertTo(out, CV_8UC3);
+void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
+                float blend) {
+    paste_feathered(canvas, patch, matrix, blend);
 }
 
 // ---------------------------------------------------------------------------

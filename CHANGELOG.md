@@ -10,6 +10,12 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- The swapper and GFPGAN paste (feathered mask blend) now runs inside the
+  patch's destination rectangle instead of over the whole frame, with identical
+  output: about 16x faster per face at 1080p (74 ms to 4.4 ms) and 40x at 4K for
+  the swapper, and 5x at 1080p for the 512-pixel GFPGAN paste. Adds a
+  models-free `ffpaste` benchmark that diffs the old full-canvas algorithm
+  against the new one.
 - The enhancer/upscaler output conversion (float planes to BGR) has a
   runtime-dispatched AVX2 kernel with bit-identical output: about 11x faster for
   GFPGAN faces (3.5 ms to 0.3 ms at 512x512) and 11-30x for Real-ESRGAN tiles,

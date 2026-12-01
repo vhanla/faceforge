@@ -214,7 +214,8 @@ iteration:
   `lround` bit for bit (a plain `cvtps_epi32` would round halves to even and
   differ).
 - Real-ESRGAN output ([0, 1]): scale by 255, clamp and truncate, which is
-  exactly what the scalar cast did.
+  exactly what the scalar cast did. The inswapper's 128x128 fake output is
+  converted the same way (it is the same kind of network output).
 - The three channel vectors are packed to bytes with `pshufb`, then merged
   into the interleaved row as a 16-byte store plus an 8-byte store (eight
   pixels are 24 bytes).
@@ -241,6 +242,61 @@ build/ffplanes 400
 The video export used for the end-to-end check is byte-identical before and
 after the change (`md5sum` of the exported mp4), which covers the GFPGAN path
 through the GUI.
+
+### Feathered paste (swapper and GFPGAN)
+
+Both the swapper's `paste_back` and GFPGAN's `paste_soft` warp the patch back
+with the face matrix, feather a white mask warped with the same matrix and
+alpha-blend the two. The blend ran over the whole canvas: a `convertTo` of the
+frame to `CV_32FC3`, the warps and mask morphology at frame size, three float
+multiplies per pixel and a `convertTo` back. Every pixel outside the patch's
+destination rectangle ends up bit-identical to its original value, so all of
+that work was wasted. At 1080p a single face cost **~74 ms** in the swapper and
+**~100 ms** in the 512-pixel GFPGAN paste; in video it is paid once per face per
+frame.
+
+`paste_feathered()` projects the four patch corners through the inverse matrix,
+grows the bounding box by a tenth of the quad side and clips it to the canvas,
+then does the warps, the erode, the `GaussianBlur` and the float blend inside
+that rectangle only. The margin covers the feather: its radius is
+`sqrt(bbox area) / 20` at most, half the margin. The matrix is shifted by the
+rectangle origin, which is exact because `warpAffine` maps the destination
+through the inverse, so a destination translation composes on the left whatever
+the rotation.
+
+The swapper's old `paste_back` also warped a "fake diff" plane (and a mask of
+it) that no code read; it is gone.
+
+| case | canvas | full canvas | rectangle | speedup |
+| --- | --- | ---: | ---: | ---: |
+| `paste_back`, 128 patch | 1920x1080 | 73.4-75.0 ms | 4.2-4.7 ms | 16-17x |
+| `paste_back`, 128 patch | 3840x2160 | 276-477 ms | 7.1-8.4 ms | 39-56x |
+| `paste_soft` 0.8, 512 patch | 1920x1080 | 98.5-101.4 ms | 17.1-19.9 ms | 5.1-5.8x |
+| `paste_soft` 0.8, 512 patch | 3840x2160 | 371-560 ms | 20.1-25.2 ms | 18-22x |
+
+The 4K ranges are the spread over the repeated runs on a machine with a browser
+and an editor competing for the memory bus. A 1080p frame with six faces drops
+from ~0.45 s to ~28 ms of pasting. The large-canvas case wins most because the
+rectangle size depends on the face, not on the frame.
+
+For GFPGAN the remaining ~20 ms at 1080p is the blend inside the rectangle:
+three float multiplies over a 512x512 patch whose destination is a few hundred
+pixels wide, not the frame.
+
+`build/ffpaste` checks the rectangle version against a copy of the old
+full-canvas algorithm over 384 combinations (two canvases, two patch sizes,
+faces inside, straddling every edge and fully outside, rotations and two blend
+levels) and asserts byte-identical output; it then times both:
+
+```bash
+cmake --build build -j            # builds build/ffpaste
+build/ffpaste 30
+```
+
+The end-to-end checks are byte-identical too: the GUI video export has the same
+`md5sum` as before the change, and `ffbench --stage swap` writes the same
+`bench/results/last_swap.png` (that also covers the inswapper plane conversion
+above).
 
 ### Loops examined and left alone
 
