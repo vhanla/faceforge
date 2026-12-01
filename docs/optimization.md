@@ -323,6 +323,42 @@ The end-to-end checks are byte-identical too: the GUI video export has the same
 above), and a full `ffbench --stage full --enhancer gfpgan` run writes the same
 `bench/results/last_full.png`, which drives the GFPGAN paste through the models.
 
+### Studio retouch: rectangle blend and incremental display
+
+`ff_blend_mask` above made the per-stroke blend cheap, but the whole display was
+still rebuilt on every painted frame: `result.clone()` (a 3.7 MiB copy at 1080p),
+a full-mask `cv::resize` and a full-frame blend. A brush stroke only touches a
+small region, so the work is now limited to it.
+
+- `ff_blend_mask_rect(dst, base, original, ..., x, y, w, h)` is an out-of-place
+  variant: it reads `base` and writes `dst`, so the editor keeps a persistent
+  display buffer and never clones the result. Only the rectangle is written.
+- The mask is resampled with a byte-exact reimplementation of OpenCV's
+  `INTER_LINEAR` for 8-bit data (half-pixel mapping, 11-bit fixed-point
+  coefficients, integer H/V passes and the same edge handling). Sampling a
+  rectangle is therefore identical to resizing the whole mask.
+- `App::updateDisplay` tracks the touched mask rectangle (`markMaskDirty`) and
+  repaints only the mapped display region; a full rebuild happens only when the
+  result or the geometry changes.
+
+Measured on the reference machine (1280x960 display, 4000x3000 mask, one
+160x160 brush rectangle):
+
+| path | time |
+| --- | ---: |
+| old: clone + full `ff_blend_mask` | ~6.0 ms blend, plus the clone |
+| full rebuild with `ff_blend_mask_rect` | 5.5 ms |
+| incremental 160x160 repaint | 0.17 ms |
+
+`build/ffblend verify` checks that the rectangle blend matches the in-place one
+byte for byte over random geometries and mask resolutions, and that the
+incremental repaint under the GUI dirty-rect mapping matches a full rebuild
+after every batch of edits (hundreds of millions of samples, zero mismatches).
+
+```bash
+cmake --build build -j
+build/ffblend verify
+```
 ### Loops examined and left alone
 
 - Per-row `memcpy` paths are already handled by the C library.
@@ -347,12 +383,9 @@ build as the baseline and select kernels at runtime.
 - **AVX-512 (Skylake-X and later)**: wider blend and blob-conversion kernels,
   and 512-bit emap accumulation. The current i5 has none of it, so it cannot be
   tested here.
-- **AVX-512 VNNI (Cascade Lake+) and AVX512-BF16 (Cooper Lake+)**: helpful only
-  if the models are quantized to int8/bf16; would need ORT quantized models and
-  matching pre/post-processing. Not applicable to the current FP32 ONNX files.
-- **AMX (Sapphire Rapids+)**: int8/bf16 tile matmul for the emap projection and
-  any future CPU-side convolution, again gated on quantized models.
-- **AVX512-FP16 (Sapphire Rapids+)**: half-precision emap/blob paths.
+- **Quantized ISAs (VNNI, AVX512-BF16, AMX, AVX512-FP16)**: only useful with
+  int8/bf16 models. This build ships FP32 ONNX and has no plan to quantize, so
+  these are dropped rather than kept as a stale TODO.
 - **Fused resize + letterbox + blob**: the detection input is currently
   resized into a 640x640 BGR image and then converted by `to_blob_rect`. Fusing
   the bilinear resize into the conversion would drop that intermediate 1.2 MiB
@@ -371,10 +404,9 @@ build as the baseline and select kernels at runtime.
 
 ## GUI-side TODO
 
-- Cache the resampled mask at result resolution instead of resampling it on
-  every painted frame (the core now does one `cv::resize`, but it still happens
-  per stroke).
-- Blend into the existing `display` allocation instead of `result.clone()`
-  followed by a full blend; that removes one 4.7 MiB copy per stroke.
+- The first two items here (incremental mask resampling and a clone-free
+  blend) are done; see the Studio retouch section above.
 - Consider tiling the blend with non-temporal stores if profiling on a newer
-  machine shows the write stream is the limit.
+  machine shows the write stream is the limit. At 1080p the display almost
+  fits in the 6 MiB L3 and the incremental path already writes only the brush
+  region, so this stays premature.

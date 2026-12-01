@@ -10,6 +10,14 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- Studio retouch is now incremental: a new out-of-place `ff_blend_mask_rect`
+  writes only the rectangle that changed, into a persistent display buffer, so
+  painting a stroke no longer clones the result nor resamples and blends the
+  whole frame. About 0.17 ms per 160x160 stroke instead of roughly 6 ms plus a
+  3.7 MiB clone at 1080p over a 4000x3000 mask. The C ABI adds
+  `ff_blend_mask_rect` (`FF_ABI_VERSION` 9); `ffblend verify` diffs both the
+  rectangle blend and the incremental repaint against the full paths byte for
+  byte.
 - The swapper and GFPGAN paste (feathered mask blend) now runs inside the
   patch's destination rectangle, and the blend itself is a single
   runtime-dispatched AVX2 kernel instead of the OpenCV float expression, with

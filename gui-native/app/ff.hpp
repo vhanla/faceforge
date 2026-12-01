@@ -233,6 +233,11 @@ bool pastePatch(const Image& canvas, const Image& patch, const double matrix[6],
 // bilinearly when its resolution differs from the images).
 bool blendMask(Image& dst, const Image& original, const uint8_t* mask, int32_t mask_w,
                int32_t mask_h);
+// Same blend, out of place and limited to a rectangle: reads `base` and writes
+// `dst` (both the same size), touching only [x, x+w) x [y, y+h).
+bool blendMaskRect(Image& dst, const Image& base, const Image& original,
+                   const uint8_t* mask, int32_t mask_w, int32_t mask_h, int32_t x,
+                   int32_t y, int32_t w, int32_t h);
 
 struct Memory {
     float vram_used_mb = 0.0f;

@@ -622,6 +622,26 @@ void App::redoHistory() {
 void App::invalidateView() {
     view_gen_ += 1;
     result_dirty = true;
+    display_full_ = true;
+    dirty_w_ = 0;
+}
+
+void App::markMaskDirty(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0) return;
+    result_dirty = true;
+    if (dirty_w_ <= 0) {
+        dirty_x_ = x;
+        dirty_y_ = y;
+        dirty_w_ = w;
+        dirty_h_ = h;
+        return;
+    }
+    const int32_t x1 = std::max(dirty_x_ + dirty_w_, x + w);
+    const int32_t y1 = std::max(dirty_y_ + dirty_h_, y + h);
+    dirty_x_ = std::min(dirty_x_, x);
+    dirty_y_ = std::min(dirty_y_, y);
+    dirty_w_ = x1 - dirty_x_;
+    dirty_h_ = y1 - dirty_y_;
 }
 
 void App::clearStudio() {
@@ -729,6 +749,7 @@ void App::maskStampAt(float cx, float cy, bool erase) {
     stroke_min_y_ = std::min(stroke_min_y_, y0);
     stroke_max_x_ = std::max(stroke_max_x_, x1);
     stroke_max_y_ = std::max(stroke_max_y_, y1);
+    markMaskDirty(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
 void App::studioBegin(float px, float py) {
@@ -745,7 +766,6 @@ void App::studioBegin(float px, float py) {
     maskStampAt(px, py, studio_erase);
     mask_used = true;
     mask_gen += 1;
-    invalidateView();
 }
 
 void App::studioTo(float px, float py) {
@@ -762,7 +782,6 @@ void App::studioTo(float px, float py) {
     stroke_last_x_ = px;
     stroke_last_y_ = py;
     mask_gen += 1;
-    invalidateView();
 }
 
 void App::studioEnd() {
@@ -857,7 +876,7 @@ void App::maskUndo() {
     writeMaskRegion(edit);
     mask_used = true;
     mask_gen += 1;
-    invalidateView();
+    markMaskDirty(edit.x, edit.y, edit.w, edit.h);
     setStatus("Retouch undo", false);
 }
 
@@ -882,21 +901,76 @@ void App::maskRedo() {
     writeMaskRegion(edit);
     mask_used = true;
     mask_gen += 1;
-    invalidateView();
+    markMaskDirty(edit.x, edit.y, edit.w, edit.h);
     setStatus("Retouch redo", false);
 }
 
 void App::updateDisplay() {
-    if (display_gen_ == view_gen_) return;
-    display_gen_ = view_gen_;
-    display.reset();
-    if (!mask_used || mask_.empty() || !result.valid()) return;
+    const bool full = display_full_ || display_gen_ != view_gen_;
+    if (!full && dirty_w_ <= 0) return;
+    if (!mask_used || mask_.empty() || !result.valid()) {
+        display.reset();
+        display_full_ = false;
+        dirty_w_ = 0;
+        display_gen_ = view_gen_;
+        return;
+    }
     const ff::Image* orig = originalFor(result.width, result.height);
-    if (!orig || !orig->valid()) return;
-    ff::Image disp = result.clone();
-    if (!disp.valid()) return;
-    if (!ff::blendMask(disp, *orig, mask_.data(), mask_w_, mask_h_)) return;
-    display = std::move(disp);
+    if (!orig || !orig->valid()) {
+        display.reset();
+        display_full_ = false;
+        dirty_w_ = 0;
+        display_gen_ = view_gen_;
+        return;
+    }
+    const bool geom_ok = display.valid() && display.width == result.width &&
+                         display.height == result.height;
+    if (full || !geom_ok) {
+        // Whole-frame rebuild, into the persistent buffer when it still fits
+        // (no result clone: the blend writes straight from result to display).
+        if (!geom_ok) {
+            display.reset();
+            const size_t bytes = static_cast<size_t>(result.width) *
+                                 static_cast<size_t>(result.height) * 3u;
+            uint8_t* buf = static_cast<uint8_t*>(std::malloc(bytes));
+            if (!buf) {
+                display_full_ = true;
+                return;
+            }
+            display = ff::Image::fromOwned(buf, result.width, result.height);
+        }
+        if (!ff::blendMaskRect(display, result, *orig, mask_.data(), mask_w_, mask_h_,
+                               0, 0, display.width, display.height)) {
+            display_full_ = true;
+            return;
+        }
+        display_full_ = false;
+        dirty_w_ = 0;
+        display_gen_ = view_gen_;
+        return;
+    }
+    // Incremental repaint: map the touched mask rectangle to display pixels
+    // (with a margin for the bilinear footprint) and blend only that region.
+    const double sx = static_cast<double>(display.width) / mask_w_;
+    const double sy = static_cast<double>(display.height) / mask_h_;
+    // A changed mask texel reaches the display pixels whose bilinear footprint
+    // includes it: up to ceil(scale) columns/rows away, plus a little slack.
+    const int32_t mx = static_cast<int32_t>(std::ceil(sx)) + 2;
+    const int32_t my = static_cast<int32_t>(std::ceil(sy)) + 2;
+    int32_t x0 = static_cast<int32_t>(std::floor(dirty_x_ * sx)) - mx;
+    int32_t y0 = static_cast<int32_t>(std::floor(dirty_y_ * sy)) - my;
+    int32_t x1 = static_cast<int32_t>(std::ceil((dirty_x_ + dirty_w_) * sx)) + mx;
+    int32_t y1 = static_cast<int32_t>(std::ceil((dirty_y_ + dirty_h_) * sy)) + my;
+    x0 = std::max<int32_t>(0, x0);
+    y0 = std::max<int32_t>(0, y0);
+    x1 = std::min<int32_t>(display.width, x1);
+    y1 = std::min<int32_t>(display.height, y1);
+    dirty_w_ = 0;
+    if (x1 <= x0 || y1 <= y0) return;
+    if (!ff::blendMaskRect(display, result, *orig, mask_.data(), mask_w_, mask_h_, x0, y0,
+                           x1 - x0, y1 - y0)) {
+        display_full_ = true;
+    }
 }
 
 const ff::Image* App::originalFor(int32_t w, int32_t h) {

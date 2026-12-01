@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define FF_ABI_VERSION 8
+#define FF_ABI_VERSION 9
 
 /* Return codes */
 #define FF_OK 0
@@ -254,6 +254,19 @@ int32_t ff_image_clone(const uint8_t* bgr, int32_t width, int32_t height,
 int32_t ff_blend_mask(uint8_t* dst_bgr, const uint8_t* original_bgr,
                       int32_t width, int32_t height,
                       const uint8_t* mask, int32_t mask_w, int32_t mask_h);
+
+/* Rectangle-limited, out-of-place variant of ff_blend_mask.
+ *
+ * Blends base_bgr toward original_bgr under mask and writes the result into
+ * dst_bgr; base_bgr and dst_bgr are distinct buffers of the same size (the
+ * mask may still differ in resolution). Only the pixels inside
+ * [x, x+w) x [y, y+h) are written, so the caller can keep a persistent output
+ * buffer and repaint just the region that changed, without cloning base_bgr.
+ * Pass x=0, y=0, w=width, h=height for a full frame. */
+int32_t ff_blend_mask_rect(uint8_t* dst_bgr, const uint8_t* base_bgr,
+                           const uint8_t* original_bgr, int32_t width, int32_t height,
+                           const uint8_t* mask, int32_t mask_w, int32_t mask_h,
+                           int32_t x, int32_t y, int32_t w, int32_t h);
 
 /* -------------------------------------------------------------------------
  * Video decoding (on-demand frames, no extraction to disk)

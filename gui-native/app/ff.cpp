@@ -338,6 +338,13 @@ bool blendMask(Image& dst, const Image& original, const uint8_t* mask, int32_t m
                          mask_h) == FF_OK;
 }
 
+bool blendMaskRect(Image& dst, const Image& base, const Image& original,
+                   const uint8_t* mask, int32_t mask_w, int32_t mask_h, int32_t x,
+                   int32_t y, int32_t w, int32_t h) {
+    return ff_blend_mask_rect(dst.data, base.data, original.data, dst.width, dst.height,
+                              mask, mask_w, mask_h, x, y, w, h) == FF_OK;
+}
+
 Memory memoryInfo() {
     Memory m;
     ff_memory_info(&m.vram_used_mb, &m.vram_total_mb, &m.rss_mb);

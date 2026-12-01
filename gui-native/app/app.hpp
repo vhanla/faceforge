@@ -231,7 +231,15 @@ struct App {
     int mask_undo_len = 0;
     int mask_redo_len = 0;
     ff::Image display;
-    bool display_dirty = false;
+    // Incremental display rebuild state. A full rebuild is forced through
+    // invalidateView() (view_gen_); a paint stroke only marks the touched
+    // rectangle in mask coordinates so updateDisplay repaints just that
+    // region instead of resampling and blending the whole frame.
+    bool display_full_ = true;
+    int32_t dirty_x_ = 0;
+    int32_t dirty_y_ = 0;
+    int32_t dirty_w_ = 0;
+    int32_t dirty_h_ = 0;
 
     // ---- working image ----
     ff::Image proc; // owned (preview) or a borrowed view of base
@@ -497,6 +505,9 @@ private:
         std::vector<uint8_t> data;
     };
     void updateDisplay();
+    // Union a changed mask rectangle (base/mask coordinates) into the next
+    // incremental display repaint.
+    void markMaskDirty(int32_t x, int32_t y, int32_t w, int32_t h);
     const ff::Image* originalFor(int32_t w, int32_t h);
     void maskStampAt(float cx, float cy, bool erase);
     std::vector<uint8_t> copyMaskRegionVec(const std::vector<uint8_t>& src, int32_t stride,

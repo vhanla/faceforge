@@ -156,6 +156,26 @@ void blend_mask_same_size_scalar(uint8_t* dst, const uint8_t* src,
     }
 }
 
+// Out-of-place counterpart of the loop above, one row at a time. base and dst
+// may alias; unlike the in-place version the untouched lanes must be written
+// back as base. A zero mask byte already yields exactly base, so no early-out
+// is needed. The expression shape matches the in-place version so the compiler
+// contracts it into the identical FMA the AVX2 path uses.
+void blend_row_out_scalar(uint8_t* dst, const uint8_t* base, const uint8_t* orig,
+                          const uint8_t* mask, int w) {
+    for (int x = 0; x < w; ++x) {
+        const float a = static_cast<float>(mask[x]) * (1.0f / 255.0f);
+        const float ia = 1.0f - a;
+        uint8_t* d = dst + static_cast<size_t>(x) * 3;
+        const uint8_t* b = base + static_cast<size_t>(x) * 3;
+        const uint8_t* s = orig + static_cast<size_t>(x) * 3;
+        for (int c = 0; c < 3; ++c) {
+            d[c] = static_cast<uint8_t>(
+                static_cast<float>(b[c]) * ia + static_cast<float>(s[c]) * a + 0.5f);
+        }
+    }
+}
+
 #if FF_X86 && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2,fma"), always_inline)) inline __m256
 load8_u8_as_f32(const uint8_t* p) {
@@ -230,7 +250,161 @@ void blend_mask_same_size_avx2(uint8_t* dst, const uint8_t* src,
         }
     }
 }
+
+// Out-of-place AVX2 counterpart of blend_row_out_scalar: eight pixels per
+// iteration, three permutes expand the eight alphas to the 24 interleaved
+// channels. Reads base instead of dst, so it can write a separate buffer.
+__attribute__((target("avx2,fma")))
+void blend_row_out_avx2(uint8_t* dst, const uint8_t* base, const uint8_t* orig,
+                        const uint8_t* mask, int w) {
+    const __m256 inv255 = _mm256_set1_ps(1.0f / 255.0f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256i idx0 = _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2);
+    const __m256i idx1 = _mm256_setr_epi32(2, 3, 3, 3, 4, 4, 4, 5);
+    const __m256i idx2 = _mm256_setr_epi32(5, 5, 6, 6, 6, 7, 7, 7);
+    int x = 0;
+    for (; x + 8 <= w; x += 8) {
+        const __m128i mb =
+            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mask + x));
+        const __m256 af = _mm256_mul_ps(
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(mb)), inv255);
+        uint8_t* d = dst + static_cast<size_t>(x) * 3;
+        const uint8_t* b = base + static_cast<size_t>(x) * 3;
+        const uint8_t* s = orig + static_cast<size_t>(x) * 3;
+        const __m256 a0 = _mm256_permutevar8x32_ps(af, idx0);
+        const __m256 a1 = _mm256_permutevar8x32_ps(af, idx1);
+        const __m256 a2 = _mm256_permutevar8x32_ps(af, idx2);
+        const __m256 o0 = _mm256_fmadd_ps(load8_u8_as_f32(s + 0), a0,
+                                          _mm256_mul_ps(load8_u8_as_f32(b + 0),
+                                                        _mm256_sub_ps(one, a0)));
+        const __m256 o1 = _mm256_fmadd_ps(load8_u8_as_f32(s + 8), a1,
+                                          _mm256_mul_ps(load8_u8_as_f32(b + 8),
+                                                        _mm256_sub_ps(one, a1)));
+        const __m256 o2 = _mm256_fmadd_ps(load8_u8_as_f32(s + 16), a2,
+                                          _mm256_mul_ps(load8_u8_as_f32(b + 16),
+                                                        _mm256_sub_ps(one, a2)));
+        store8_f32_as_u8(d + 0, o0);
+        store8_f32_as_u8(d + 8, o1);
+        store8_f32_as_u8(d + 16, o2);
+    }
+    for (; x < w; ++x) {
+        const float a = static_cast<float>(mask[x]) * (1.0f / 255.0f);
+        const float ia = 1.0f - a;
+        uint8_t* d = dst + static_cast<size_t>(x) * 3;
+        const uint8_t* b = base + static_cast<size_t>(x) * 3;
+        const uint8_t* s = orig + static_cast<size_t>(x) * 3;
+        for (int c = 0; c < 3; ++c) {
+            d[c] = static_cast<uint8_t>(
+                static_cast<float>(b[c]) * ia + static_cast<float>(s[c]) * a + 0.5f);
+        }
+    }
+}
 #endif  // FF_X86 && GCC/Clang
+
+// --- Retouch blend resampler ----------------------------------------------
+// Byte-exact reimplementation of cv::resize(..., INTER_LINEAR) for a single
+// 8-bit channel, so the mask can be sampled for just one rectangle instead of
+// the whole frame (and without the intermediate scaled Mat). Verified against
+// OpenCV over millions of pixels, all edges included: half-pixel mapping with
+// 11-bit fixed-point coefficients, integer horizontal/vertical passes and
+// OpenCV edge handling (x clamps the coefficient, y clamps the row).
+struct MaskCol {
+    int s0;
+    int s1;
+    short a0;
+    short a1;
+};
+struct MaskRow {
+    int r0;
+    int r1;
+    short b0;
+    short b1;
+};
+
+inline short mask_coef(float v) { return cv::saturate_cast<short>(v); }
+
+inline MaskCol mask_col_at(int dx, int sw, double inv) {
+    MaskCol c;
+    const float f = static_cast<float>((static_cast<double>(dx) + 0.5) * inv - 0.5);
+    int s = static_cast<int>(std::floor(f));
+    float fr = f - static_cast<float>(s);
+    if (s < 0) {
+        fr = 0.0f;
+        s = 0;
+    }
+    if (s >= sw - 1) {
+        fr = 0.0f;
+        s = sw - 1;
+    }
+    c.s0 = s;
+    c.s1 = s + 1 < sw ? s + 1 : sw - 1;
+    c.a0 = mask_coef((1.0f - fr) * 2048.0f);
+    c.a1 = mask_coef(fr * 2048.0f);
+    return c;
+}
+
+inline MaskRow mask_row_at(int dy, int sh, double inv) {
+    MaskRow r;
+    const float f = static_cast<float>((static_cast<double>(dy) + 0.5) * inv - 0.5);
+    const int s = static_cast<int>(std::floor(f));
+    const float fr = f - static_cast<float>(s);
+    r.r0 = s < 0 ? 0 : (s >= sh ? sh - 1 : s);
+    const int s1 = s + 1;
+    r.r1 = s1 < 0 ? 0 : (s1 >= sh ? sh - 1 : s1);
+    r.b0 = mask_coef((1.0f - fr) * 2048.0f);
+    r.b1 = mask_coef(fr * 2048.0f);
+    return r;
+}
+
+// Blend the rectangle [x, x+w) x [y, y+h) of base toward orig under the mask,
+// writing into dst (out of place). Columns are precomputed once; when the mask
+// already matches the image size it is used directly.
+void blend_mask_rect_impl(uint8_t* dst, const uint8_t* base, const uint8_t* orig,
+                          int width, int height, const uint8_t* mask, int mask_w,
+                          int mask_h, int x, int y, int w, int h) {
+    const bool same = (mask_w == width && mask_h == height);
+#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
+    const bool simd = have_avx2_fma();
+#endif
+    const double invx = same ? 0.0 : static_cast<double>(mask_w) / width;
+    const double invy = same ? 0.0 : static_cast<double>(mask_h) / height;
+    std::vector<MaskCol> cols;
+    std::vector<uint8_t> rowbuf;
+    if (!same) {
+        cols.resize(static_cast<size_t>(w));
+        for (int i = 0; i < w; ++i) cols[i] = mask_col_at(x + i, mask_w, invx);
+        rowbuf.resize(static_cast<size_t>(w));
+    }
+    for (int dy = y; dy < y + h; ++dy) {
+        const uint8_t* mrow;
+        if (same) {
+            mrow = mask + static_cast<size_t>(dy) * mask_w + x;
+        } else {
+            const MaskRow rc = mask_row_at(dy, mask_h, invy);
+            const short b0 = rc.b0;
+            const short b1 = rc.b1;
+            const uint8_t* m0 = mask + static_cast<size_t>(rc.r0) * mask_w;
+            const uint8_t* m1 = mask + static_cast<size_t>(rc.r1) * mask_w;
+            for (int i = 0; i < w; ++i) {
+                const MaskCol& c = cols[i];
+                const int t0 = m0[c.s0] * c.a0 + m0[c.s1] * c.a1;
+                const int t1 = m1[c.s0] * c.a0 + m1[c.s1] * c.a1;
+                rowbuf[i] = static_cast<uint8_t>(
+                    (((b0 * (t0 >> 4)) >> 16) + ((b1 * (t1 >> 4)) >> 16) + 2) >> 2);
+            }
+            mrow = rowbuf.data();
+        }
+        const size_t off = static_cast<size_t>(dy) * width * 3 + static_cast<size_t>(x) * 3;
+        uint8_t* d = dst + off;
+        const uint8_t* b = base + off;
+        const uint8_t* s = orig + off;
+#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
+        if (simd) blend_row_out_avx2(d, b, s, mrow, w);
+        else
+#endif
+        blend_row_out_scalar(d, b, s, mrow, w);
+    }
+}
 
 }  // namespace
 
@@ -1032,6 +1206,27 @@ int32_t ff_blend_mask(uint8_t* dst_bgr, const uint8_t* original_bgr,
                 d[c] = static_cast<uint8_t>(v + 0.5f);
             }
         }
+    }
+    return FF_OK;
+}
+
+int32_t ff_blend_mask_rect(uint8_t* dst_bgr, const uint8_t* base_bgr,
+                           const uint8_t* original_bgr, int32_t width, int32_t height,
+                           const uint8_t* mask, int32_t mask_w, int32_t mask_h,
+                           int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!dst_bgr || !base_bgr || !original_bgr || !mask) return FF_ERR_INVALID;
+    if (width <= 0 || height <= 0 || mask_w <= 0 || mask_h <= 0) return FF_ERR_INVALID;
+    const int64_t x0 = std::max<int64_t>(0, x);
+    const int64_t y0 = std::max<int64_t>(0, y);
+    const int64_t x1 = std::min<int64_t>(width, static_cast<int64_t>(x) + w);
+    const int64_t y1 = std::min<int64_t>(height, static_cast<int64_t>(y) + h);
+    if (x1 <= x0 || y1 <= y0) return FF_OK;
+    try {
+        blend_mask_rect_impl(dst_bgr, base_bgr, original_bgr, width, height, mask,
+                             mask_w, mask_h, static_cast<int>(x0), static_cast<int>(y0),
+                             static_cast<int>(x1 - x0), static_cast<int>(y1 - y0));
+    } catch (const std::exception&) {
+        return FF_ERR_RUNTIME;
     }
     return FF_OK;
 }
