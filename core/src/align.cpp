@@ -223,6 +223,165 @@ void to_blob_rect(const cv::Mat& bgr, int x, int y, int w, int h,
     }
 }
 
+namespace {
+
+void planes_to_bgr_scalar(int mode, const float* planes, int w, int h, uint8_t* out,
+                          int stride) {
+    const size_t plane = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = out + static_cast<size_t>(y) * stride;
+        const size_t base = static_cast<size_t>(y) * w;
+        const float* pr = planes + base;
+        const float* pg = planes + plane + base;
+        const float* pb = planes + plane * 2 + base;
+        for (int x = 0; x < w; ++x) {
+            if (mode == 0) {
+                // [-1, 1] with round-half-away-from-zero (GFPGAN).
+                const float r = std::min(1.0f, std::max(-1.0f, pr[x]));
+                const float g = std::min(1.0f, std::max(-1.0f, pg[x]));
+                const float b = std::min(1.0f, std::max(-1.0f, pb[x]));
+                row[x * 3 + 0] = static_cast<uint8_t>(std::lround((b + 1.0f) * 127.5f));
+                row[x * 3 + 1] = static_cast<uint8_t>(std::lround((g + 1.0f) * 127.5f));
+                row[x * 3 + 2] = static_cast<uint8_t>(std::lround((r + 1.0f) * 127.5f));
+            } else {
+                // [0, 1] scaled by 255 and truncated (Real-ESRGAN).
+                row[x * 3 + 0] =
+                    static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, pb[x] * 255.0f)));
+                row[x * 3 + 1] =
+                    static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, pg[x] * 255.0f)));
+                row[x * 3 + 2] =
+                    static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, pr[x] * 255.0f)));
+            }
+        }
+    }
+}
+
+#if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
+
+// Eight 0..255 int32 lanes -> eight packed bytes.
+__attribute__((target("avx2"), always_inline)) inline __m128i pack_byte8(__m256i v) {
+    const __m256i pick = _mm256_setr_epi8(
+        0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m256i s = _mm256_shuffle_epi8(v, pick);
+    return _mm_unpacklo_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
+}
+
+// Rounds like lround for inputs already known to be in [0, 255]: floor plus one
+// when the fraction reaches a half, so halves go away from zero. The fraction
+// y - floor(y) is exact at these magnitudes, which keeps the result
+// bit-identical to the scalar loop.
+__attribute__((target("avx2"), always_inline)) inline __m256i round_to_int(__m256 y) {
+    const __m256 fl = _mm256_floor_ps(y);
+    const __m256 fr = _mm256_sub_ps(y, fl);
+    const __m256 half = _mm256_cmp_ps(fr, _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+    const __m256 up = _mm256_and_ps(half, _mm256_set1_ps(1.0f));
+    return _mm256_cvttps_epi32(_mm256_add_ps(fl, up));
+}
+
+template <int kMode>
+__attribute__((target("avx2")))
+void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int stride) {
+    const size_t plane = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 k127 = _mm256_set1_ps(127.5f);
+    const __m256 k255 = _mm256_set1_ps(255.0f);
+
+    // Eight pixels are 24 bytes, written as a 16-byte store plus an 8-byte
+    // store: bytes 0-15 hold pixels 0-4 and the blue byte of pixel 5.
+    const __m128i mb_lo =
+        _mm_setr_epi8(0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5);
+    const __m128i mg_lo =
+        _mm_setr_epi8(-1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1);
+    const __m128i mr_lo =
+        _mm_setr_epi8(-1, -1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1);
+    const __m128i mb_hi =
+        _mm_setr_epi8(-1, -1, 6, -1, -1, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mg_hi =
+        _mm_setr_epi8(5, -1, -1, 6, -1, -1, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mr_hi =
+        _mm_setr_epi8(-1, 5, -1, -1, 6, -1, -1, 7, -1, -1, -1, -1, -1, -1, -1, -1);
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = out + static_cast<size_t>(y) * stride;
+        const size_t base = static_cast<size_t>(y) * w;
+        int x = 0;
+        for (; x + 8 <= w; x += 8) {
+            __m256 r = _mm256_loadu_ps(planes + base + x);
+            __m256 g = _mm256_loadu_ps(planes + plane + base + x);
+            __m256 b = _mm256_loadu_ps(planes + plane * 2 + base + x);
+            __m256i ir, ig, ib;
+            if (kMode == 0) {
+                const __m256 neg = _mm256_set1_ps(-1.0f);
+                r = _mm256_min_ps(one, _mm256_max_ps(neg, r));
+                g = _mm256_min_ps(one, _mm256_max_ps(neg, g));
+                b = _mm256_min_ps(one, _mm256_max_ps(neg, b));
+                ir = round_to_int(_mm256_mul_ps(_mm256_add_ps(r, one), k127));
+                ig = round_to_int(_mm256_mul_ps(_mm256_add_ps(g, one), k127));
+                ib = round_to_int(_mm256_mul_ps(_mm256_add_ps(b, one), k127));
+            } else {
+                r = _mm256_min_ps(k255, _mm256_max_ps(zero, _mm256_mul_ps(r, k255)));
+                g = _mm256_min_ps(k255, _mm256_max_ps(zero, _mm256_mul_ps(g, k255)));
+                b = _mm256_min_ps(k255, _mm256_max_ps(zero, _mm256_mul_ps(b, k255)));
+                ir = _mm256_cvttps_epi32(r);
+                ig = _mm256_cvttps_epi32(g);
+                ib = _mm256_cvttps_epi32(b);
+            }
+            const __m128i r8 = pack_byte8(ir);
+            const __m128i g8 = pack_byte8(ig);
+            const __m128i b8 = pack_byte8(ib);
+            uint8_t* dst = row + static_cast<size_t>(x) * 3;
+            const __m128i lo = _mm_or_si128(
+                _mm_or_si128(_mm_shuffle_epi8(b8, mb_lo), _mm_shuffle_epi8(g8, mg_lo)),
+                _mm_shuffle_epi8(r8, mr_lo));
+            const __m128i hi = _mm_or_si128(
+                _mm_or_si128(_mm_shuffle_epi8(b8, mb_hi), _mm_shuffle_epi8(g8, mg_hi)),
+                _mm_shuffle_epi8(r8, mr_hi));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), lo);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + 16), hi);
+        }
+        for (; x < w; ++x) {
+            uint8_t* px = row + static_cast<size_t>(x) * 3;
+            if (kMode == 0) {
+                const float r = std::min(1.0f, std::max(-1.0f, planes[base + x]));
+                const float g = std::min(1.0f, std::max(-1.0f, planes[plane + base + x]));
+                const float b = std::min(1.0f, std::max(-1.0f, planes[plane * 2 + base + x]));
+                px[0] = static_cast<uint8_t>(std::lround((b + 1.0f) * 127.5f));
+                px[1] = static_cast<uint8_t>(std::lround((g + 1.0f) * 127.5f));
+                px[2] = static_cast<uint8_t>(std::lround((r + 1.0f) * 127.5f));
+            } else {
+                px[0] = static_cast<uint8_t>(
+                    std::min(255.0f, std::max(0.0f, planes[plane * 2 + base + x] * 255.0f)));
+                px[1] = static_cast<uint8_t>(
+                    std::min(255.0f, std::max(0.0f, planes[plane + base + x] * 255.0f)));
+                px[2] = static_cast<uint8_t>(
+                    std::min(255.0f, std::max(0.0f, planes[base + x] * 255.0f)));
+            }
+        }
+    }
+}
+
+#endif  // FF_ALIGN_X86 && GCC/Clang
+
+}  // namespace
+
+void planes_to_bgr(int mode, const float* planes, int w, int h, uint8_t* out,
+                   int stride) {
+    if (stride <= 0) stride = w * 3;
+#if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
+    if (have_avx2_blob()) {
+        if (mode == 0) {
+            planes_to_bgr_avx2<0>(planes, w, h, out, stride);
+        } else {
+            planes_to_bgr_avx2<1>(planes, w, h, out, stride);
+        }
+        return;
+    }
+#endif
+    planes_to_bgr_scalar(mode, planes, w, h, out, stride);
+}
+
 void l2_normalize(float* v, int n) {
     double sum = 0.0;
     for (int i = 0; i < n; ++i) sum += static_cast<double>(v[i]) * v[i];

@@ -486,18 +486,8 @@ int enhance_gfpgan(Engine& e, const cv::Mat& bgr, const std::vector<ff_face>& fa
         }
         const float* p = outs[0].GetTensorData<float>();
         cv::Mat enh(512, 512, CV_8UC3);
-        for (int y = 0; y < 512; ++y) {
-            uint8_t* row = enh.ptr<uint8_t>(y);
-            for (int x = 0; x < 512; ++x) {
-                const int i = y * 512 + x;
-                const float r = std::min(1.0f, std::max(-1.0f, p[i]));
-                const float g = std::min(1.0f, std::max(-1.0f, p[512 * 512 + i]));
-                const float b = std::min(1.0f, std::max(-1.0f, p[2 * 512 * 512 + i]));
-                row[x * 3 + 0] = static_cast<uint8_t>(std::lround((b + 1.0f) * 127.5f));
-                row[x * 3 + 1] = static_cast<uint8_t>(std::lround((g + 1.0f) * 127.5f));
-                row[x * 3 + 2] = static_cast<uint8_t>(std::lround((r + 1.0f) * 127.5f));
-            }
-        }
+        planes_to_bgr(0, p, 512, 512, enh.ptr<uint8_t>(0),
+                      static_cast<int>(enh.step));
         paste_soft(out, enh, matrix, 0.8f);
     }
     if (cb) cb(FF_STAGE_ENHANCE, 1.0f, "enhancing face", user);
@@ -727,20 +717,10 @@ int upscale_esrgan(Engine& e, const cv::Mat& bgr, int scale, cv::Mat& out,
                 return FF_ERR_RUNTIME;
             }
             const float* p = outs[0].GetTensorData<float>();
-            cv::Mat tile_bgr(tile * scale, tile * scale, CV_8UC3);
-            const int plane = tile * scale * tile * scale;
-            for (int y = 0; y < tile * scale; ++y) {
-                uint8_t* row = tile_bgr.ptr<uint8_t>(y);
-                for (int x = 0; x < tile * scale; ++x) {
-                    const int i = y * (tile * scale) + x;
-                    row[x * 3 + 0] = static_cast<uint8_t>(
-                        std::min(255.0f, std::max(0.0f, p[2 * plane + i] * 255.0f)));
-                    row[x * 3 + 1] = static_cast<uint8_t>(
-                        std::min(255.0f, std::max(0.0f, p[plane + i] * 255.0f)));
-                    row[x * 3 + 2] = static_cast<uint8_t>(
-                        std::min(255.0f, std::max(0.0f, p[i] * 255.0f)));
-                }
-            }
+            const int side = tile * scale;
+            cv::Mat tile_bgr(side, side, CV_8UC3);
+            planes_to_bgr(1, p, side, side, tile_bgr.ptr<uint8_t>(0),
+                          static_cast<int>(tile_bgr.step));
 
             const cv::Rect src_rect((x0 - gx) * scale, (y0 - gy) * scale,
                                     (x1 - x0) * scale, (y1 - y0) * scale);

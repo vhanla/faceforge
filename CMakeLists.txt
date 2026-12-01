@@ -131,10 +131,19 @@ if(UNIX)
     )
 endif()
 
+# Model output planes -> interleaved BGR (enhancer/upscaler postprocess).
+add_executable(ffplanes bench/planes_main.cpp)
+target_link_libraries(ffplanes PRIVATE faceforge)
+if(UNIX)
+    set_target_properties(ffplanes PROPERTIES
+        BUILD_RPATH "${FF_ORT_ROOT}/lib;${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
+
 # On Windows the ONNX Runtime and provider DLLs must sit next to the binaries.
 if(WIN32)
     file(GLOB FF_ORT_DLLS "${FF_ORT_ROOT}/lib/*.dll")
-    foreach(_target faceforge ffbench ffblend ffvideo ffblob)
+    foreach(_target faceforge ffbench ffblend ffvideo ffblob ffplanes)
         # OpenCV ships as a normal imported target, so this copies its runtime
         # DLL next to the executable as well ($<TARGET_RUNTIME_DLLS> needs 3.21).
         add_custom_command(TARGET ${_target} POST_BUILD
@@ -151,7 +160,7 @@ if(WIN32)
     endforeach()
 endif()
 
-install(TARGETS faceforge ffbench ffblend ffvideo ffblob RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
+install(TARGETS faceforge ffbench ffblend ffvideo ffblob ffplanes RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
 if(WIN32)
     install(FILES ${FF_ORT_DLLS} DESTINATION bin)
 endif()

@@ -121,6 +121,12 @@ void to_blob(const cv::Mat& bgr, float mean, float scale, std::vector<float>& ou
 void to_blob_rect(const cv::Mat& bgr, int x, int y, int w, int h,
                   float mean, float scale, std::vector<float>& out);
 
+// Inverse: NCHW float planes -> interleaved BGR. Mode 0 maps [-1, 1] with
+// round-half-away-from-zero (GFPGAN output), mode 1 maps [0, 1] scaled by 255
+// and truncated (Real-ESRGAN output). `stride` <= 0 means w * 3.
+void planes_to_bgr(int mode, const float* planes, int w, int h, uint8_t* out,
+                   int stride = 0);
+
 // L2 normalization in place.
 void l2_normalize(float* v, int n);
 

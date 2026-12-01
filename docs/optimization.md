@@ -197,11 +197,53 @@ cmake --build build -j            # builds build/ffblob
 build/ffblob 500                  # scalar vs dispatched, three blob sizes
 ```
 
+### Enhancer/upscaler output conversion
+
+The model outputs arrive as three float planes and were converted to BGR with a
+per-pixel scalar loop. GFPGAN's version used `std::lround`; the portable build
+has no SSE4.1, so GCC could not turn that into `roundsd` and every pixel paid
+a libm call. Measured at **3.5-3.9 ms per 512x512 face**, which is a real cost
+in video, where it is paid once per face per frame.
+
+`planes_to_bgr()` dispatches to an AVX2 kernel that converts eight pixels per
+iteration:
+
+- GFPGAN output ([-1, 1]): clamp, scale by 127.5 and round half away from
+  zero. The rounding is `floor(y)` plus one when the fraction reaches 0.5;
+  `y - floor(y)` is exact at these magnitudes, so the result matches
+  `lround` bit for bit (a plain `cvtps_epi32` would round halves to even and
+  differ).
+- Real-ESRGAN output ([0, 1]): scale by 255, clamp and truncate, which is
+  exactly what the scalar cast did.
+- The three channel vectors are packed to bytes with `pshufb`, then merged
+  into the interleaved row as a 16-byte store plus an 8-byte store (eight
+  pixels are 24 bytes).
+
+| output | scalar | AVX2 | speedup |
+| --- | ---: | ---: | ---: |
+| GFPGAN 512x512 | 3.45-3.90 ms | 0.31-0.32 ms | 11x |
+| ESRGAN x2, 512x512 tile | 5.11-5.61 ms | 0.17 ms | 30x |
+| ESRGAN x4, 1024x1024 tile | 23.0-23.8 ms | 1.9-2.3 ms | 11x |
+
+The 1024x1024 case is mostly bandwidth again (12 MiB in, 3 MiB out). Unlike the
+blob kernel, this one is not memory-bound at face sizes: the scalar version was
+spending its time in the rounding, so the win is an order of magnitude.
+
+The benchmark asserts bit-identical output for both modes, including values
+placed exactly on, just below and just above half-integer boundaries, odd
+widths and padded strides:
+
+```bash
+cmake --build build -j            # builds build/ffplanes
+build/ffplanes 400
+```
+
+The video export used for the end-to-end check is byte-identical before and
+after the change (`md5sum` of the exported mp4), which covers the GFPGAN path
+through the GUI.
+
 ### Loops examined and left alone
 
-- GFPGAN/ESRGAN output conversion loops (float planes -> BGR bytes) run once
-  per face/tile after inference; the inference call dominates by orders of
-  magnitude.
 - Per-row `memcpy` paths are already handled by the C library.
 
 ## Builds

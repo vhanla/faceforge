@@ -10,6 +10,11 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- The enhancer/upscaler output conversion (float planes to BGR) has a
+  runtime-dispatched AVX2 kernel with bit-identical output: about 11x faster for
+  GFPGAN faces (3.5 ms to 0.3 ms at 512x512) and 11-30x for Real-ESRGAN tiles,
+  with the scalar loops kept as a fallback. Adds a models-free `ffplanes`
+  benchmark.
 - The BGR to planar float preprocess (`to_blob_rect`) has a runtime-dispatched
   AVX2 kernel that converts eight pixels per iteration; 2-3x faster on
   cache-resident blobs and about 1.2x on the 640x640 detection input, with
