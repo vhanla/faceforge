@@ -246,6 +246,17 @@ Image Video::frame(int64_t index, std::string* err) {
     return im;
 }
 
+Image Video::frameBorrowed(int64_t index, std::string* err) {
+    const uint8_t* data = nullptr;
+    int32_t w = 0, h = 0, stride = 0;
+    if (!ptr || ff_video_frame_borrow(ptr, index, &data, &w, &h, &stride) != FF_OK || !data) {
+        setErr(err, "could not decode video frame");
+        return {};
+    }
+    // Frame buffers are read-only for the GUI; Image::borrow does not write.
+    return Image::borrow(const_cast<uint8_t*>(data), w, h, stride);
+}
+
 // ---- VideoWriter -----------------------------------------------------------
 
 bool VideoWriter::open(const char* path, int32_t width, int32_t height, double fps,

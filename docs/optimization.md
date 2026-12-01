@@ -95,7 +95,37 @@ Each `ff_video` handle now runs a decode worker with a small ordered window of
 `ensureFaceThumbs()` in the GUI skips its seek while playing, so the thumbnail
 strip cannot pull the playback decoder away from its window.
 
-Reproduce the numbers with a throwaway loop: plain `cv::VideoCapture::read` plus
+### Borrowed video frames
+
+The prefetch window removed the decode stall, but every frame still arrived as
+a fresh `malloc` plus full-frame `memcpy` (`ff_video_frame`). Playback and
+sequence analysis read the pixels immediately and then ask for the next frame,
+so that copy was pure overhead: **0.9 ms at 1080p and about 4 ms
+(3.5-5.2 observed) at 4K** per frame on the reference machine.
+
+`ff_video_frame_borrow` (C ABI 8) returns a pointer into the decode cache
+instead. The handle keeps the last served Mat alive, so the pixels survive cache
+eviction, and the buffer stays valid until the next frame call on the same
+handle or `ff_video_close`. The GUI uses it only where that lifetime is obvious:
+playback and the analysis loop. Thumbnail generation and export still use the
+owning `ff_video_frame`, because they may hold the image while decoding again.
+
+Measured with the models-free benchmark:
+
+| frame | owning copy | borrowed view |
+| --- | ---: | ---: |
+| 1920x1080 (5.9 MiB) | 0.913 ms | ~0 ms |
+| 3840x2160 (23.7 MiB) | 3.5-5.2 ms | ~0 ms |
+
+Reproduce it on any clip (the benchmark requests frame 0 repeatedly so decode
+time is excluded and only delivery is measured):
+
+```bash
+cmake --build build -j
+build/ffvideo clip.mp4 200
+```
+
+Reproduce the decode-prefetch numbers with a throwaway loop: plain `cv::VideoCapture::read` plus
 a `memcpy` per frame versus `ff_video_frame` on the same file, both paced to the
 container frame rate with `sleep_for(1000/fps)` between calls and the first
 frame dropped as warm-up. The ad-hoc benchmarks used for this note live outside

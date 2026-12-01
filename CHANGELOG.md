@@ -8,6 +8,13 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Changed
+
+- Video playback and sequence analysis borrow decoded frames instead of
+  copying each one: about 0.9 ms per 1080p frame and 4 ms per 4K frame.
+  The C ABI adds `ff_video_frame_borrow` (`FF_ABI_VERSION` 8); owning
+  callers keep using `ff_video_frame`.
+
 ## [0.6.1] - 2026-12-01
 
 ### Added

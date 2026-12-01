@@ -183,6 +183,10 @@ struct Video {
     bool open(const char* path, std::string* err = nullptr);
     Info info() const;
     Image frame(int64_t index, std::string* err = nullptr);
+    // Borrowed view, valid until the next frame call on this handle. Only for
+    // callers that consume the pixels before decoding again (playback,
+    // analysis). Thumbnails and exports keep using frame().
+    Image frameBorrowed(int64_t index, std::string* err = nullptr);
 };
 
 // Streams raw BGR frames into ffmpeg (no intermediate image sequence).

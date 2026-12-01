@@ -104,7 +104,7 @@ if(UNIX)
     )
 endif()
 
-# Models-free micro-benchmark for the CPU fast paths.
+# Models-free micro-benchmarks for the CPU fast paths.
 add_executable(ffblend bench/blend_main.cpp)
 target_link_libraries(ffblend PRIVATE faceforge)
 if(UNIX)
@@ -113,10 +113,19 @@ if(UNIX)
     )
 endif()
 
+# Frame delivery: owning copy versus the borrowed view.
+add_executable(ffvideo bench/video_main.cpp)
+target_link_libraries(ffvideo PRIVATE faceforge)
+if(UNIX)
+    set_target_properties(ffvideo PROPERTIES
+        BUILD_RPATH "${FF_ORT_ROOT}/lib;${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
+
 # On Windows the ONNX Runtime and provider DLLs must sit next to the binaries.
 if(WIN32)
     file(GLOB FF_ORT_DLLS "${FF_ORT_ROOT}/lib/*.dll")
-    foreach(_target faceforge ffbench ffblend)
+    foreach(_target faceforge ffbench ffblend ffvideo)
         # OpenCV ships as a normal imported target, so this copies its runtime
         # DLL next to the executable as well ($<TARGET_RUNTIME_DLLS> needs 3.21).
         add_custom_command(TARGET ${_target} POST_BUILD
@@ -133,7 +142,7 @@ if(WIN32)
     endforeach()
 endif()
 
-install(TARGETS faceforge ffbench ffblend RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
+install(TARGETS faceforge ffbench ffblend ffvideo RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
 if(WIN32)
     install(FILES ${FF_ORT_DLLS} DESTINATION bin)
 endif()

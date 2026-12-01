@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define FF_ABI_VERSION 7
+#define FF_ABI_VERSION 8
 
 /* Return codes */
 #define FF_OK 0
@@ -283,6 +283,15 @@ int32_t ff_video_info(const ff_video* video, int32_t* out_width,
 int32_t ff_video_frame(ff_video* video, int64_t index, uint8_t** out_bgr,
                        int32_t* out_width, int32_t* out_height,
                        int32_t* out_stride);
+
+/* Decode frame `index` and return a borrowed view of the pixels instead of a
+ * copy. The buffer is valid until the next frame call on the same handle (or
+ * ff_video_close) and must not be freed or modified. Use this on hot playback
+ * and analysis paths where a full-frame copy is the bottleneck; use
+ * ff_video_frame when the caller keeps the image beyond that point. */
+int32_t ff_video_frame_borrow(ff_video* video, int64_t index,
+                              const uint8_t** out_bgr, int32_t* out_width,
+                              int32_t* out_height, int32_t* out_stride);
 
 /* -------------------------------------------------------------------------
  * Video encoding (ffmpeg pipe)

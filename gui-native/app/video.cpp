@@ -1684,7 +1684,9 @@ void Video::ensureFrame() {
     if (!open_ || cur_loaded_ == cur) return;
     if (!decoder_.ptr) return;
     cur_img.reset();
-    cur_img = decoder_.frame(cur);
+    // Playback consumes this frame before the next decode, so borrow it and
+    // skip a full-frame copy (about 4 ms at 4K on the reference machine).
+    cur_img = decoder_.frameBorrowed(cur);
     cur_loaded_ = cur;
     cur_dirty = true;
 }
@@ -2069,7 +2071,9 @@ bool Video::runAnalyze() {
         for (int64_t fi = start;
              fi <= end && !cancel_.load(std::memory_order_acquire); fi += job_stride_) {
             waitWhilePaused();
-            ff::Image src = video.frame(fi);
+            // Analysis reads the frame before requesting the next one, and the
+            // job owns its own decoder handle, so the copy is unnecessary.
+            ff::Image src = video.frameBorrowed(fi);
             if (!src.valid()) continue;
             ff_face faces[kVideoMaxFaces];
             int n = 0;

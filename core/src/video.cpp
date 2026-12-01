@@ -56,12 +56,14 @@ struct ff_video {
 
     // Small ordered window of decoded frames. The Mats are kept as returned by
     // the decoder (no extra copy); ff_video_frame still copies once to the
-    // caller-owned buffer.
+    // caller-owned buffer, while ff_video_frame_borrow keeps the last served
+    // Mat alive here so callers can read it without copying.
     struct Frame {
         int64_t index = -1;
         cv::Mat bgr;
     };
     std::deque<Frame> cache;
+    cv::Mat served;  // last frame returned by ff_video_frame_borrow
     size_t cache_bytes = 0;
     size_t cache_limit = 96u << 20;  // 96 MiB per handle
 
@@ -312,15 +314,14 @@ int32_t ff_video_info(const ff_video* video, int32_t* out_width,
     return FF_OK;
 }
 
-int32_t ff_video_frame(ff_video* video, int64_t index, uint8_t** out_bgr,
-                       int32_t* out_width, int32_t* out_height,
-                       int32_t* out_stride) {
-    if (!video || !out_bgr || index < 0) return FF_ERR_INVALID;
-    *out_bgr = nullptr;
+namespace {
 
+// Waits for frame `index` and returns a refcounted handle to it. Callers must
+// not hold `video->mu`.
+bool serve_frame(ff_video* video, int64_t index, cv::Mat& hold) {
     std::unique_lock<std::mutex> lock(video->mu);
-    if (video->quit) return FF_ERR_IO;
-    if (video->frames > 0 && index >= video->frames) return FF_ERR_IO;
+    if (video->quit) return false;
+    if (video->frames > 0 && index >= video->frames) return false;
 
     ff_video::Frame* hit = find_frame(video, index);
     if (!hit) {
@@ -332,28 +333,38 @@ int32_t ff_video_frame(ff_video* video, int64_t index, uint8_t** out_bgr,
             return video->quit || find_frame(video, index) != nullptr ||
                    (video->failed && video->failed_index == index);
         });
-        if (video->quit) return FF_ERR_IO;
+        if (video->quit) return false;
         hit = find_frame(video, index);
     }
     // Follow the served frame so prefetch keeps looking ahead of the caller.
     video->want = index;
     video->cv.notify_all();
-    if (!hit) return FF_ERR_IO;
+    if (!hit) return false;
 
-    // Take a refcounted shallow copy and release the lock before the memcpy so
-    // the decode worker can keep inserting prefetched frames meanwhile.
-    cv::Mat hold = hit->bgr;
-    const int32_t w = hold.cols;
-    const int32_t h = hold.rows;
-    const int32_t stride = w * 3;
+    hold = hit->bgr;
     if (video->width <= 0 || video->height <= 0) {
-        video->width = w;
-        video->height = h;
+        video->width = hold.cols;
+        video->height = hold.rows;
         video->frames = 0;
         video->duration = 0.0;
     }
-    lock.unlock();
+    return true;
+}
 
+} // namespace
+
+int32_t ff_video_frame(ff_video* video, int64_t index, uint8_t** out_bgr,
+                       int32_t* out_width, int32_t* out_height,
+                       int32_t* out_stride) {
+    if (!video || !out_bgr || index < 0) return FF_ERR_INVALID;
+    *out_bgr = nullptr;
+
+    cv::Mat hold;
+    if (!serve_frame(video, index, hold)) return FF_ERR_IO;
+
+    const int32_t w = hold.cols;
+    const int32_t h = hold.rows;
+    const int32_t stride = w * 3;
     const size_t bytes = static_cast<size_t>(stride) * static_cast<size_t>(h);
     auto* data = static_cast<uint8_t*>(std::malloc(bytes));
     if (!data) return FF_ERR_NOMEM;
@@ -363,6 +374,27 @@ int32_t ff_video_frame(ff_video* video, int64_t index, uint8_t** out_bgr,
     if (out_width) *out_width = w;
     if (out_height) *out_height = h;
     if (out_stride) *out_stride = stride;
+    return FF_OK;
+}
+
+int32_t ff_video_frame_borrow(ff_video* video, int64_t index,
+                              const uint8_t** out_bgr, int32_t* out_width,
+                              int32_t* out_height, int32_t* out_stride) {
+    if (!video || !out_bgr || index < 0) return FF_ERR_INVALID;
+    *out_bgr = nullptr;
+
+    cv::Mat hold;
+    if (!serve_frame(video, index, hold)) return FF_ERR_IO;
+
+    // Keep the Mat alive in the handle: the decode worker may evict its cache
+    // entry, but the refcount holds the pixels. A later borrow (or close)
+    // releases it, which is the documented lifetime.
+    std::lock_guard<std::mutex> lock(video->mu);
+    video->served = hold;
+    *out_bgr = video->served.data;
+    if (out_width) *out_width = video->served.cols;
+    if (out_height) *out_height = video->served.rows;
+    if (out_stride) *out_stride = video->served.cols * 3;
     return FF_OK;
 }
 
