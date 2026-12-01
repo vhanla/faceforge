@@ -8,6 +8,16 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Windows build compiles again: the borderless window chrome used
+  `SM_CXSIZEBORDER`, which does not exist in the Win32 API, so every MSVC
+  build failed. The resize border now uses `SM_CXSIZEFRAME` plus
+  `SM_CXPADDEDBORDER`.
+- The AppImage no longer ships a build-machine rpath on the core library
+  (`/src/third_party/onnxruntime/lib` plus empty entries that resolve to the
+  current directory); it is `$ORIGIN` alone, as in the deb and the tarball.
+
 ### Changed
 
 - Studio retouch is now incremental: a new out-of-place `ff_blend_mask_rect`
