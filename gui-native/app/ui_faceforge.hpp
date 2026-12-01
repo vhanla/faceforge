@@ -92,10 +92,12 @@ struct UIState {
     int faces_group_filter = -1;      // -1 = all groups, else index into group list
     std::vector<std::string> faces_groups;
     // Searchable identity picker. picker_mode: 0 closed, 1 photo face row,
-    // 2 video face row, 3 default identity. picker_face is the row index.
+    // 2 video face row, 3 default identity, 4 add from the face library.
+    // picker_face is the row index.
     int picker_mode = 0;
     int picker_face = -1;
     char picker_search[96] = "";
+    float picker_scroll = 0.0f;
 
     // Detected-face context menu (photo right sidebar): which row was
     // right-clicked, or -1.
@@ -150,6 +152,10 @@ struct UIState {
     uint64_t face_tex[app::kMaxFaces] = {};
     uint64_t identity_tex[app::kMaxIdentities] = {};
     uint32_t identity_gen_seen = 0;
+    // Library (persistent DB) thumbnails for the Faces page and the
+    // add-from-gallery palette, indexed by library order.
+    uint64_t library_tex[app::kMaxIdentities] = {};
+    uint32_t library_gen_seen = 0;
 
     // Set for one frame by the entry point when it wants the Output field to
     // adopt a new default path (e.g. after opening a target).

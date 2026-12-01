@@ -359,7 +359,9 @@ std::string FaceDb::add(FaceEntry e) {
         if (!e.thumb.encodePng(png)) return std::string();
         if (!ff::writeFile(cropPath(e.id).c_str(), png.data(), png.size())) return std::string();
     }
-    e.thumb = ff::Image{}; // metadata only in memory, the crop lives on disk
+    // Keep the crop in memory for this session so the UI can upload the
+    // library thumbnail without re-reading it from disk; the persistent copy
+    // lives in the crop PNG written above.
     if (e.seq >= next_seq_) next_seq_ = e.seq + 1;
     entries_.push_back(std::move(e));
     if (!save()) return std::string();

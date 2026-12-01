@@ -48,14 +48,23 @@ compare the original against the result with a toggleable face overlay.
   the common actions. Undo/redo, *Apply as input*, clipboard export and PNG
   saving are built in.
 - **Identity library.** Every identity image you add contributes all of its
-  detected faces to a flat library. Click a thumbnail to make it the default
-  identity, clear the library with `Clear`, or pick a specific identity for any
-  target face from that face's dropdown — combinations are unlimited
-  (e.g. one face from `lena.jpg`, the rest from `messi.jpg`).
-- **Faces page.** A persistent, searchable identity manager: name each face,
-  group it by group/subgroup or character, tag expressions, mark favorites and
-  reuse the library across photo and video projects. Stored as a JSON index plus
-  PNG crops under `faces/` next to the settings file (override with `faces_dir`).
+  detected faces to the working set. Click a thumbnail to make it the default
+  identity, clear it with `Clear`, or pick a specific identity for any target
+  face from that face's dropdown — combinations are unlimited (e.g. one face
+  from `lena.jpg`, the rest from `messi.jpg`). The working set starts empty
+  each session; add faces from a file, a detected face or the **gallery**.
+- **Faces page.** A persistent, searchable identity manager, separate from the
+  working set: name each face, group it by group/subgroup or character, tag
+  expressions, mark favorites and reuse the library across photo and video
+  projects. It is always fully loaded and never auto-fills the photo or video
+  identity rows; send an entry to the working set with *Add to identities* or
+  *Set as default identity*. Stored as a JSON index plus PNG crops under
+  `faces/` next to the settings file (override with `faces_dir`).
+- **Add from gallery.** The identity context menu (photo) and the video identity
+  panel offer *Add identity from gallery*: a command-palette style picker over
+  the saved library with fuzzy type-ahead search, favorites first and then most
+  recently used, and a scrollable list. Entries already in the working set are
+  ticked.
 - **Hot per-face updates.** Every swapped face is cached as a 128×128 patch and
   its affine matrix, tagged with the identity, mouth flag and working
   resolution that produced it, so toggling a face or reprocessing a single
@@ -293,17 +302,19 @@ the right.
 1. **Load images.** Use `Open target...` / `Add identity...` (multi-select),
    paste from the clipboard (`Paste target` / `Paste identity`), or drop a file
    on the identity panel (identity) or the canvas (target). `Add identity...`,
-   drops and pastes append to the identity library; existing identities are
-   kept. Right-click the identity panel for *Add identity...*, *Paste identity*
-   and *Clear all*; right-click the canvas for *Paste target*, *Open target...*,
-   *Reset View / Fit*, *1:1 Pixel View* and *Clear Canvas*.
+   drops and pastes append to the working set; existing identities are kept.
+   Right-click the identity panel for *Add identity from gallery*,
+   *Add identity...*, *Paste identity* and *Clear all*; right-click the canvas
+   for *Paste target*, *Open target...*, *Reset View / Fit*, *1:1 Pixel View* and
+   *Clear Canvas*.
 2. **Identity library.** Each added image contributes one thumbnail per face it
-   contains, labelled after the source file. The library is persistent: entries
-   are stored under the Faces folder (see *Folder defaults*) and reloaded on
-   startup. Click a thumbnail to make it the default for every face without an
-   explicit choice; the label under the row names the current default. Use
-   `Clear` to empty the library, or open the **Faces** page to edit names,
-   groups and other metadata.
+   contains, labelled after the source file. The working set starts empty each
+   session; fill it from a file, a detected face or *Add identity from gallery*,
+   which reuses a saved entry without re-adding it to the persistent library.
+   Click a thumbnail to make it the default for every face without an explicit
+   choice; the label under the row names the current default. Use `Clear` to
+   empty the working set (the persistent library is untouched), or open the
+   **Faces** page to edit names, groups and other metadata.
 3. **Quality.** Choose the face restoration (`None`, `GFPGAN 1.4`) and an
    optional frame *Upscale* (`Off`, `2x`, `4x`, or the `1080p`/`1440p`/`4K`
    presets offered for 16:9 inputs). *Match input grain* re-applies the original
@@ -315,11 +326,13 @@ the right.
    sessions after every job.
 4. **Faces.** Detection runs automatically after loading. `All` / `None` toggle
    every face. Each row has a thumbnail, a `Mouth` checkbox and a `Face`
-   picker button listing `Default`, the identity library and `Skip face` (which
-   keeps the original pixels) with type-ahead search. Clicking a row toggles the
-   swap; choosing a different identity reprocesses only that face. Right-click a
-   row to add the detected face to the library. Skipped faces are drawn with a
-   grey box.
+   picker button listing `Default`, the working-set identities and `Skip face`
+   (which keeps the original pixels) with type-ahead search. Clicking a row
+   toggles the swap; choosing a different identity reprocesses only that face.
+   Right-click a row to add the detected face to the library; when that face is
+   already saved there the action is shown disabled as *Already in face
+   library* (matched by embedding), so it is not added twice. Skipped faces are
+   drawn with a grey box.
 5. **Canvas.** Wheel zooms around the cursor, middle-drag pans, `Fit` and `1:1`
    reset the view. The `Overlay` checkbox hides the boxes and numbered tags, and
    `Original` switches between the composed result and the untouched input

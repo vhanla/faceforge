@@ -375,6 +375,25 @@ void sync_textures(OpenGL3Backend& backend, app::App& app, UIState& st) {
             }
         }
     }
+
+    // Library thumbnails come straight from the persistent DB (Faces page and
+    // the add-from-gallery palette). The DB lives on this thread only.
+    const uint32_t lib_gen = app.libraryGen();
+    if (lib_gen != st.library_gen_seen) {
+        st.library_gen_seen = lib_gen;
+        int seen = 0;
+        app.eachLibraryThumb([&](int i, const ff::Image& img) {
+            if (i < 0 || i >= app::kMaxIdentities) return;
+            upload_thumb(backend, st.library_tex[i], img);
+            seen = i + 1;
+        });
+        for (int i = seen; i < app::kMaxIdentities; ++i) {
+            if (st.library_tex[i]) {
+                backend.destroy_texture(st.library_tex[i]);
+                st.library_tex[i] = 0;
+            }
+        }
+    }
 }
 
 void sync_video_textures(OpenGL3Backend& backend, app::Video& video, UIState& st) {
@@ -413,6 +432,7 @@ void destroy_textures(OpenGL3Backend& backend, UIState& st) {
     }
     for (int i = 0; i < app::kMaxIdentities; ++i) {
         if (st.identity_tex[i]) backend.destroy_texture(st.identity_tex[i]);
+        if (st.library_tex[i]) backend.destroy_texture(st.library_tex[i]);
     }
 }
 

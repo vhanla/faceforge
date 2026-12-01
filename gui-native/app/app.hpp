@@ -265,7 +265,9 @@ struct App {
     // persistent face library by scanning a padded crop of the base image. The
     // new entry is appended to the active library and the database.
     void addDetectedFaceAsIdentity(int faceIndex, const std::string& name);
-    void removeIdentity(int index);
+    // Removes active identity `index` from the working set. The face stays in
+    // the persistent library (use deleteLibraryEntry to erase it there).
+    void removeActiveIdentity(int index);
     void clearIdentities();
     void selectDefaultIdentity(int index);
 
@@ -288,6 +290,40 @@ struct App {
     // placeholder slots so later indices stay valid; unreferenced faces are
     // appended at the end.
     void reorderIdentities(const std::vector<std::string>& ids);
+
+    // ---- persistent face library (Faces page / add-from-gallery) ----
+    // The library is the durable set of saved faces; the active identity set
+    // above is the working subset used for swapping. They are independent: the
+    // active set starts empty and is only filled by file adds, detected faces or
+    // explicitly picking a library entry.
+    int libraryCount() const { return face_db_.count(); }
+    // Metadata copy of library entry `i` (the thumbnail stays in the DB).
+    FaceEntry libraryMeta(int i) const;
+    std::string libraryIdAt(int i) const;
+    // Updates library entry `i`'s metadata, persists it and follows any active
+    // identity that references it.
+    bool setLibraryMeta(int i, const FaceEntry& meta);
+    // Deletes library entry `i` and removes its active identity, if any.
+    void deleteLibraryEntry(int i);
+    // Adds an existing library entry to the active identity set (no-op when it
+    // is already active). Returns the active index or -1 on failure.
+    int addIdentityFromLibrary(int libIndex);
+    // Ensures the library entry is in the active set and makes it the default.
+    void setDefaultFromLibrary(int libIndex);
+    // Bumped whenever the library contents (and therefore the thumbnails)
+    // change; the UI uses it to re-upload the library textures.
+    uint32_t libraryGen() const { return library_gen_; }
+    // Visits each library thumbnail. UI thread only (the DB is not shared with
+    // the worker).
+    template <typename Fn>
+    void eachLibraryThumb(Fn&& fn) const {
+        const auto& es = face_db_.entries();
+        const int n = std::min(static_cast<int>(es.size()), kMaxIdentities);
+        for (int i = 0; i < n; ++i) fn(i, es[static_cast<size_t>(i)].thumb);
+    }
+    // True when the detected face `i` is already represented in the library
+    // (cosine similarity of the ArcFace embeddings above `threshold`).
+    bool faceInLibrary(int faceIndex, float threshold = 0.5f) const;
 
     void processAll();
     void processOne(int index);
@@ -512,7 +548,10 @@ private:
     FaceDb face_db_;
     std::vector<std::string> identity_ids_;
     std::vector<FaceEntry> pending_faces_;
-    void loadIdentitiesFromDb();
+    uint32_t library_gen_ = 1;
+    // Per-face ArcFace embeddings, filled by the worker during detection so the
+    // UI can tell whether a detected face is already saved in the library.
+    float face_embed[kMaxFaces][512]{};
     void persistPendingFaces();
 
     // Guards faces/patches/flags against the UI's snapshot/toggles.

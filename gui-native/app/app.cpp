@@ -131,8 +131,11 @@ void App::loadConfig(const std::string& path) {
     }
     if (!faces_dir.empty()) {
         face_db_.setDir(faces_dir);
+        // The library (Faces page) is always loaded; the active identity set is
+        // intentionally left empty so photo/video start clean. Users add faces
+        // from a file or explicitly pick them from the library.
         face_db_.load();
-        loadIdentitiesFromDb();
+        library_gen_++;
     }
 }
 
@@ -271,19 +274,16 @@ void App::addDetectedFaceAsIdentity(int faceIndex, const std::string& name) {
     addIdentityImage(std::move(crop), name.empty() ? std::string(buf) : name);
 }
 
-void App::removeIdentity(int index) {
+void App::removeActiveIdentity(int index) {
     if (busy()) return;
     if (index < 0 || index >= static_cast<int>(identities.size())) return;
-    std::string id;
     {
         std::lock_guard<std::mutex> lk(ident_mu_);
         identities.erase(identities.begin() + index);
         if (index < static_cast<int>(identity_ids_.size())) {
-            id = identity_ids_[static_cast<size_t>(index)];
             identity_ids_.erase(identity_ids_.begin() + index);
         }
     }
-    if (!id.empty()) face_db_.remove(id);
     if (default_identity >= static_cast<int>(identities.size())) default_identity = 0;
     identity_gen++;
     spawnJob(JobKind::ProcessAll, -1);
@@ -1004,24 +1004,126 @@ int App::defaultIdentity() const {
 
 // ---- persistent face library ------------------------------------------------
 
-void App::loadIdentitiesFromDb() {
-    std::lock_guard<std::mutex> lk(ident_mu_);
-    identities.clear();
-    identity_ids_.clear();
-    auto& es = face_db_.entriesMutable();
-    const int n = std::min(static_cast<int>(es.size()), kMaxIdentities);
-    for (int i = 0; i < n; ++i) {
-        FaceEntry& e = es[static_cast<size_t>(i)];
+FaceEntry App::libraryMeta(int index) const {
+    FaceEntry out;
+    if (index < 0 || index >= face_db_.count()) return out;
+    const FaceEntry& e = face_db_.entries()[static_cast<size_t>(index)];
+    out.id = e.id;
+    out.name = e.name;
+    out.character = e.character;
+    out.group = e.group;
+    out.subgroup = e.subgroup;
+    out.expression = e.expression;
+    out.tags = e.tags;
+    out.source = e.source;
+    out.favorite = e.favorite;
+    out.seq = e.seq;
+    return out;
+}
+
+std::string App::libraryIdAt(int index) const {
+    if (index < 0 || index >= face_db_.count()) return std::string();
+    return face_db_.entries()[static_cast<size_t>(index)].id;
+}
+
+bool App::setLibraryMeta(int index, const FaceEntry& meta) {
+    if (index < 0 || index >= face_db_.count()) return false;
+    const std::string id = face_db_.entries()[static_cast<size_t>(index)].id;
+    FaceEntry e;
+    e.id = id;
+    e.name = meta.name;
+    e.character = meta.character;
+    e.group = meta.group;
+    e.subgroup = meta.subgroup;
+    e.expression = meta.expression;
+    e.tags = meta.tags;
+    e.source = meta.source;
+    e.favorite = meta.favorite;
+    if (!face_db_.update(e)) return false;
+    // Follow the label on any active identity that references this entry.
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        for (size_t i = 0; i < identity_ids_.size() && i < identities.size(); ++i) {
+            if (identity_ids_[i] == id) {
+                identities[i].label = meta.name.empty() ? id : meta.name;
+            }
+        }
+    }
+    identity_gen++;
+    return true;
+}
+
+void App::deleteLibraryEntry(int index) {
+    if (index < 0 || index >= face_db_.count()) return;
+    const std::string id = face_db_.entries()[static_cast<size_t>(index)].id;
+    if (id.empty()) return;
+    face_db_.remove(id);
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        for (size_t i = 0; i < identity_ids_.size(); ++i) {
+            if (identity_ids_[i] != id) continue;
+            if (i < identities.size()) identities.erase(identities.begin() + static_cast<long>(i));
+            identity_ids_.erase(identity_ids_.begin() + static_cast<long>(i));
+            break;
+        }
+    }
+    if (default_identity >= static_cast<int>(identities.size())) default_identity = 0;
+    identity_gen++;
+    library_gen_++;
+    if (!busy()) spawnJob(JobKind::ProcessAll, -1);
+}
+
+int App::addIdentityFromLibrary(int libIndex) {
+    if (libIndex < 0 || libIndex >= face_db_.count()) return -1;
+    const FaceEntry& e = face_db_.entries()[static_cast<size_t>(libIndex)];
+    int active = -1;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        for (size_t i = 0; i < identity_ids_.size(); ++i) {
+            if (identity_ids_[i] == e.id) return static_cast<int>(i);
+        }
+        if (static_cast<int>(identities.size()) >= kMaxIdentities) return -1;
         Identity id;
         std::memcpy(id.embedding, e.embedding, sizeof(id.embedding));
-        id.thumb.img = std::move(e.thumb); // claim the crop for the UI
-        id.thumb.dirty = true;
+        if (e.thumb.valid()) {
+            id.thumb.img = e.thumb.clone();
+            id.thumb.dirty = id.thumb.img.valid();
+        }
         id.label = e.name.empty() ? e.id : e.name;
         identities.push_back(std::move(id));
         identity_ids_.push_back(e.id);
+        active = static_cast<int>(identities.size()) - 1;
     }
-    default_identity = 0;
     identity_gen++;
+    return active;
+}
+
+void App::setDefaultFromLibrary(int libIndex) {
+    const int idx = addIdentityFromLibrary(libIndex);
+    if (idx >= 0) selectDefaultIdentity(idx);
+}
+
+bool App::faceInLibrary(int faceIndex, float threshold) const {
+    float q[512];
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (faceIndex < 0 || faceIndex >= face_count) return false;
+        std::memcpy(q, face_embed[faceIndex], sizeof(q));
+    }
+    double qn = 0.0;
+    for (float v : q) qn += static_cast<double>(v) * v;
+    if (qn <= 1e-9) return false;
+    qn = std::sqrt(qn);
+    for (const FaceEntry& e : face_db_.entries()) {
+        double dot = 0.0, en = 0.0;
+        for (int k = 0; k < 512; ++k) {
+            dot += static_cast<double>(q[k]) * e.embedding[k];
+            en += static_cast<double>(e.embedding[k]) * e.embedding[k];
+        }
+        if (en <= 1e-9) continue;
+        if (dot / (qn * std::sqrt(en)) >= threshold) return true;
+    }
+    return false;
 }
 
 void App::persistPendingFaces() {
@@ -1038,6 +1140,7 @@ void App::persistPendingFaces() {
         std::lock_guard<std::mutex> lk(ident_mu_);
         identity_ids_.push_back(id);
     }
+    library_gen_++;
 }
 
 FaceEntry App::faceMeta(int index) const {
@@ -1108,7 +1211,7 @@ int App::identityIndexById(const std::string& id) const {
 
 void App::reorderIdentities(const std::vector<std::string>& ids) {
     std::lock_guard<std::mutex> lk(ident_mu_);
-    if (ids.empty() || identities.empty()) return;
+    if (ids.empty()) return;
     std::vector<Identity> out;
     std::vector<std::string> out_ids;
     out.reserve(identities.size());
@@ -1126,6 +1229,18 @@ void App::reorderIdentities(const std::vector<std::string>& ids) {
             out.push_back(std::move(identities[static_cast<size_t>(found)]));
             out_ids.push_back(id);
             used[static_cast<size_t>(found)] = true;
+        } else if (const FaceEntry* e = face_db_.byId(id)) {
+            // The active set starts empty; materialize the entries a saved video
+            // project refers to so its face assignments keep working.
+            Identity idn;
+            std::memcpy(idn.embedding, e->embedding, sizeof(idn.embedding));
+            if (e->thumb.valid()) {
+                idn.thumb.img = e->thumb.clone();
+                idn.thumb.dirty = idn.thumb.img.valid();
+            }
+            idn.label = e->name.empty() ? e->id : e->name;
+            out.push_back(std::move(idn));
+            out_ids.push_back(id);
         } else {
             Identity placeholder;
             placeholder.label = "(missing face)";
@@ -1481,9 +1596,19 @@ bool App::detectTarget() {
     ff_face faces[kMaxFaces];
     int n = 0;
     if (!engine.detect(base, faces, kMaxFaces, &n)) return jobFail(engine.lastError());
+    // Embed each detected face so the UI can mark faces already in the library
+    // (and hide the redundant "Add to face library" action). A failed embed is
+    // left as a zero vector, which never matches.
+    static thread_local float embeds[kMaxFaces][512];
+    for (int i = 0; i < n; ++i) {
+        if (!engine.embed(base, faces[i], embeds[i])) {
+            std::memset(embeds[i], 0, sizeof(embeds[i]));
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(mu_);
         std::memcpy(this->faces, faces, sizeof(ff_face) * static_cast<size_t>(n));
+        std::memcpy(face_embed, embeds, sizeof(embeds[0]) * static_cast<size_t>(n));
         face_count = n;
         for (int i = 0; i < kMaxFaces; ++i) {
             face_sel[i] = i < n;

@@ -515,7 +515,8 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     section_header(a, ctx, t, x, oy, ICON_USER_FILLED, "Identities");
     if (ids.count == 0) {
         ui_text(a, ctx, x + 21.0f, oy + 36.0f, "No identities yet.", t.text, 14.4f);
-        ui_text(a, ctx, x + 21.0f, oy + 61.0f, "Add a face photo to swap.", t.text_dim, 13.5f);
+        ui_text(a, ctx, x + 21.0f, oy + 61.0f, "Add a file or pick a saved face.", t.text_dim,
+                13.5f);
     } else {
         // Up to five identity chips; the default gets an accent ring.
         const float chip = 44.0f;
@@ -553,18 +554,24 @@ void photo_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
     ui_context_menu_area(ctx, ident_menu_id, ident_area);
 
     static const MenuItem kIdentMenuItems[] = {
+        { .label = "Add identity from gallery", .icon = ICON_SCAN_PERSON },
         { .label = "Add identity...", .icon = ICON_PLUS },
         { .label = "Paste identity", .icon = ICON_CLIPBOARD, .shortcut = "Ctrl+V" },
         { .separator = true },
         { .label = "Clear all", .icon = ICON_TRASH }
     };
-    const int ident_pick = ui_context_menu(a, ctx, ident_menu_id, kIdentMenuItems, 4, &t);
+    const int ident_pick = ui_context_menu(a, ctx, ident_menu_id, kIdentMenuItems, 5, &t);
     if (app) {
         if (ident_pick == 0) {
-            choose_identity_file(app);
+            state->picker_mode = 4;
+            state->picker_face = -1;
+            state->picker_search[0] = 0;
+            state->picker_scroll = 0.0f;
         } else if (ident_pick == 1) {
+            choose_identity_file(app);
+        } else if (ident_pick == 2) {
             state->paste_request = 2;
-        } else if (ident_pick == 3) {
+        } else if (ident_pick == 4) {
             app->clearIdentities();
         }
     }
@@ -1323,6 +1330,7 @@ void photo_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
                     state->picker_mode = 1;
                     state->picker_face = i;
                     state->picker_search[0] = 0;
+                    state->picker_scroll = 0.0f;
                 }
             }
 
@@ -1342,13 +1350,24 @@ void photo_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
 
     // Context menu for a detected face: promote it to the persistent library or
     // route it to a specific identity.
-    static const MenuItem kFaceCtxItems[] = {
+    MenuItem face_ctx_items[3] = {
         { .label = "Add to face library", .icon = ICON_PLUS },
         { .label = "Use default identity", .icon = ICON_USER_FILLED },
         { .label = "Skip this face", .icon = ICON_X },
     };
+    // Promoting a face that is already saved would just create a duplicate, so
+    // disable the action and say why (matched by embedding).
+    bool face_in_library = false;
+    if (app && state->faces_ctx_row >= 0 && state->faces_ctx_row < snap.count &&
+        ctx->active_popup_id == kFaceCtxMenuId) {
+        face_in_library = app->faceInLibrary(state->faces_ctx_row);
+    }
+    if (face_in_library) {
+        face_ctx_items[0].label = "Already in face library";
+        face_ctx_items[0].disabled = true;
+    }
     const int face_ctx_pick =
-        ui_context_menu(a, ctx, kFaceCtxMenuId, kFaceCtxItems, 3, &t);
+        ui_context_menu(a, ctx, kFaceCtxMenuId, face_ctx_items, 3, &t);
     if (face_ctx_pick >= 0 && app && state->faces_ctx_row >= 0 &&
         state->faces_ctx_row < snap.count) {
         const int fr = state->faces_ctx_row;
@@ -1708,6 +1727,7 @@ void video_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
                 state->picker_mode = 2;
                 state->picker_face = k;
                 state->picker_search[0] = 0;
+                state->picker_scroll = 0.0f;
             }
             cur_y += 50.0f;
         }
@@ -2226,7 +2246,7 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
             ui_icon_center(a, ctx, del, ICON_TRASH,
                            del_in.hovered ? Color{0xff, 0xff, 0xff, 0xff} : t.text_muted, 9.0f);
             if (del_in.clicked && app) {
-                app->removeIdentity(i);
+                app->removeActiveIdentity(i);
                 break;
             }
             if (in.clicked && app) app->selectDefaultIdentity(i);
@@ -2243,6 +2263,15 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
         }
         cur_y += 34.0f;
     }
+    if (ui_button_icon_text(a, ctx, Rect{rx + 12.0f, cur_y, w - 24.0f, 28.0f}, ICON_SCAN_PERSON,
+                            "Add from gallery", t.bg_control, 5.0f, 14.0f, 11.5f, false,
+                            tone_control_text(t))) {
+        state->picker_mode = 4;
+        state->picker_face = -1;
+        state->picker_search[0] = 0;
+        state->picker_scroll = 0.0f;
+    }
+    cur_y += 34.0f;
     ui_separator(a, ctx, rx + 14.0f, cur_y, w - 28.0f, color_alpha(t.border, 0x80));
     cur_y += 12.0f;
 
@@ -2813,6 +2842,42 @@ bool faces_matches(const app::FaceEntry& e, const char* q) {
            faces_fuzzy(e.expression.c_str(), q) || faces_fuzzy(e.tags.c_str(), q);
 }
 
+// Rank a fuzzy match: higher is better, 0 means no match. A contiguous
+// substring beats a scattered subsequence and a prefix beats an interior match,
+// which keeps the gallery ordering stable and useful while typing.
+int faces_fuzzy_score(const char* hay, const char* needle) {
+    if (!hay) return 0;
+    if (!needle || !*needle) return 1;
+    std::string h, n;
+    for (const char* p = hay; *p; ++p) {
+        h.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    }
+    for (const char* p = needle; *p; ++p) {
+        if (*p == ' ') continue;
+        n.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    }
+    if (n.empty()) return 1;
+    const size_t pos = h.find(n);
+    if (pos != std::string::npos) return pos == 0 ? 400 : (pos <= 2 ? 300 : 200);
+    size_t hi = 0;
+    for (char c : n) {
+        while (hi < h.size() && h[hi] != c) ++hi;
+        if (hi >= h.size()) return 0;
+        ++hi;
+    }
+    return 10;
+}
+
+int faces_score(const app::FaceEntry& e, const char* q) {
+    if (!q || !*q) return 1;
+    int best = 0;
+    for (const std::string* f :
+         {&e.name, &e.character, &e.group, &e.subgroup, &e.expression, &e.tags}) {
+        best = std::max(best, faces_fuzzy_score(f->c_str(), q));
+    }
+    return best;
+}
+
 void faces_reload_editor(UIState* state) {
     state->faces_sel_seen = state->faces_sel;
     const app::FaceEntry* e = nullptr;
@@ -2892,8 +2957,8 @@ void faces_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
                                  : (in.hovered ? t.bg_control_hover : Color{0, 0, 0, 0});
             if (bg.a > 0) ui_rect(a, ctx, row, bg, 6.0f);
             const Rect th{row.x + 3.0f, row.y + 3.0f, 40.0f, 40.0f};
-            if (i < app::kMaxIdentities && state->identity_tex[i] != 0)
-                ui_image(a, ctx, th, state->identity_tex[i], Color{0xff, 0xff, 0xff, 0xff});
+            if (i < app::kMaxIdentities && state->library_tex[i] != 0)
+                ui_image(a, ctx, th, state->library_tex[i], Color{0xff, 0xff, 0xff, 0xff});
             else {
                 ui_rect(a, ctx, th, t.bg_raised, 4.0f);
                 ui_icon_center(a, ctx, th, ICON_USER_FILLED, t.text_muted, 18.0f);
@@ -2966,8 +3031,8 @@ void faces_center_panel(Arena* a, UIContext* ctx, UIState* state, const Layout& 
             const bool sel = i == state->faces_sel;
             if (in.hovered) ui_rect(a, ctx, tile, t.bg_control_hover, 8.0f);
             const Rect im{gx + 6.0f, gy + 6.0f, cell - 12.0f, cell - 12.0f};
-            if (i < app::kMaxIdentities && state->identity_tex[i] != 0)
-                ui_image(a, ctx, im, state->identity_tex[i], Color{0xff, 0xff, 0xff, 0xff});
+            if (i < app::kMaxIdentities && state->library_tex[i] != 0)
+                ui_image(a, ctx, im, state->library_tex[i], Color{0xff, 0xff, 0xff, 0xff});
             else {
                 ui_rect(a, ctx, im, t.bg_raised, 6.0f);
                 ui_icon_center(a, ctx, im, ICON_USER_FILLED, t.text_muted, 28.0f);
@@ -3040,21 +3105,27 @@ void faces_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
             meta.subgroup = state->face_subgroup;
             meta.expression = state->face_expression;
             meta.tags = state->face_tags;
-            app->setFaceMeta(sel, meta);
+            app->setLibraryMeta(sel, meta);
         }
     }
     ry += 40.0f;
+    if (ui_button_icon_text(a, ctx, Rect{x + 14.0f, ry, w - 28.0f, 30.0f}, ICON_USER_FILLED,
+                            "Add to identities", t.bg_control, 6.0f, 14.0f, 12.0f, false,
+                            tone_control_text(t))) {
+        if (app) app->addIdentityFromLibrary(sel);
+    }
+    ry += 38.0f;
     if (ui_button_icon_text(a, ctx, Rect{x + 14.0f, ry, w - 28.0f, 30.0f}, 0,
                             "Set as default identity", t.bg_control, 6.0f, 0.0f, 12.0f, false,
                             tone_control_text(t))) {
-        if (app) app->selectDefaultIdentity(sel);
+        if (app) app->setDefaultFromLibrary(sel);
     }
     ry += 38.0f;
     if (ui_button_icon_text(a, ctx, Rect{x + 14.0f, ry, w - 28.0f, 30.0f}, ICON_TRASH,
                             "Remove from library", t.danger, 6.0f, 14.0f, 12.0f, true,
                             t.on_accent)) {
         if (app) {
-            app->removeIdentity(sel);
+            app->deleteLibraryEntry(sel);
             state->faces_sel = -1;
             state->faces_sel_seen = -2;
         }
@@ -3073,6 +3144,7 @@ void identity_picker(Arena* a, UIContext* ctx, UIState* state) {
     const Theme& t = *ctx->theme;
     const float W = ctx->screen_w;
     const float H = ctx->screen_h;
+    const bool gallery = state->picker_mode == 4;
 
     ctx->in_popup_layer = true;
     ui_rect(a, ctx, Rect{0, 0, W, H}, Color{0, 0, 0, 0x85});
@@ -3083,10 +3155,12 @@ void identity_picker(Arena* a, UIContext* ctx, UIState* state) {
     ui_rect(a, ctx, modal, t.bg_panel, 10.0f);
     ui_rect_border(a, ctx, modal, t.border_strong, 10.0f, 1.0f);
 
-    ui_icon(a, ctx, modal.x + 18.0f, modal.y + 15.0f, ICON_USER_FILLED, t.accent, 20.0f);
-    ui_text_bold(a, ctx, modal.x + 46.0f, modal.y + 16.0f,
-                 state->picker_mode == 3 ? "Choose default identity" : "Choose identity", t.text,
-                 16.0f);
+    ui_icon(a, ctx, modal.x + 18.0f, modal.y + 15.0f,
+            gallery ? ICON_SCAN_PERSON : ICON_USER_FILLED, t.accent, 20.0f);
+    const char* title = gallery                       ? "Add identity from gallery"
+                        : state->picker_mode == 3     ? "Choose default identity"
+                                                      : "Choose identity";
+    ui_text_bold(a, ctx, modal.x + 46.0f, modal.y + 16.0f, title, t.text, 16.0f);
     if (ui_icon_button(a, ctx, Rect{modal.x + modal.w - 38.0f, modal.y + 11.0f, 28.0f, 28.0f},
                        ICON_X, t.text_muted, t.danger, 6.0f, 16.0f)) {
         state->picker_mode = 0;
@@ -3096,11 +3170,10 @@ void identity_picker(Arena* a, UIContext* ctx, UIState* state) {
 
     ui_text_edit(a, ctx, Rect{modal.x + 16.0f, modal.y + 52.0f, modal.w - 32.0f, 34.0f},
                  state->picker_search, sizeof(state->picker_search), &t,
-                 "Search name, group, character...", 0xfac3);
+                 gallery ? "Search the face library..." : "Search name, group, character...",
+                 0xfac3);
 
     app::IdentitiesSnapshot ids = app->identitiesSnapshot();
-    app::App* app2 = app;
-    (void)app2;
 
     auto choose = [&](int idx, bool is_default, bool is_skip) {
         if (state->picker_mode == 1) {
@@ -3115,16 +3188,20 @@ void identity_picker(Arena* a, UIContext* ctx, UIState* state) {
             else state->video->setSegId(state->picker_face, is_default ? -1 : idx);
         } else if (state->picker_mode == 3) {
             app->selectDefaultIdentity(idx < 0 ? 0 : idx);
+        } else if (state->picker_mode == 4) {
+            if (idx >= 0) app->addIdentityFromLibrary(idx);
         }
         state->picker_mode = 0;
     };
 
     const float list_y = modal.y + 98.0f;
     const float list_h = modal.h - (list_y - modal.y) - 14.0f;
-    float ry = list_y;
+    const float list_bottom = list_y + list_h;
 
-    // Special entries first.
-    if (state->picker_mode != 3) {
+    // The assignment modifiers stay pinned; the identity/library list scrolls
+    // underneath them (the gallery can be much longer than the modal).
+    float ry = list_y;
+    if (!gallery && state->picker_mode != 3) {
         const Rect row{modal.x + 14.0f, ry, modal.w - 28.0f, 42.0f};
         const UIInteraction in = ui_process_interaction(ctx, ui_hash_int(1, 0xfac4), row);
         if (in.hovered) ui_rect(a, ctx, row, t.bg_control_hover, 6.0f);
@@ -3142,42 +3219,114 @@ void identity_picker(Arena* a, UIContext* ctx, UIState* state) {
         if (in2.clicked) choose(-1, false, true);
         ry += 48.0f;
     }
+    const float scroll_top = gallery || state->picker_mode == 3 ? list_y : ry;
 
-    ui_clip(a, ctx, Rect{modal.x + 8.0f, ry - 4.0f, modal.w - 16.0f,
-                         list_y + list_h - ry + 4.0f});
-    int shown = 0;
-    for (int i = 0; i < ids.count; ++i) {
-        if (!faces_fuzzy(ids.labels[i].c_str(), state->picker_search)) continue;
+    // Active identities for the assignment picker; library entries (favorites
+    // first, then most recent, ranked by the fuzzy score) for the gallery.
+    std::vector<int> order;
+    if (gallery) {
+        struct RankedRow {
+            int idx;
+            int score;
+            bool favorite;
+            int64_t seq;
+        };
+        std::vector<RankedRow> ranked;
+        for (int i = 0; i < app->libraryCount(); ++i) {
+            const app::FaceEntry meta = app->libraryMeta(i);
+            const int score = faces_score(meta, state->picker_search);
+            if (score <= 0) continue;
+            ranked.push_back(RankedRow{i, score, meta.favorite, meta.seq});
+        }
+        std::sort(ranked.begin(), ranked.end(), [](const RankedRow& x, const RankedRow& y) {
+            if (x.favorite != y.favorite) return x.favorite;
+            if (x.score != y.score) return x.score > y.score;
+            return x.seq > y.seq;
+        });
+        order.reserve(ranked.size());
+        for (const RankedRow& r : ranked) order.push_back(r.idx);
+    } else {
+        for (int i = 0; i < ids.count; ++i) {
+            if (!faces_fuzzy(ids.labels[i].c_str(), state->picker_search)) continue;
+            order.push_back(i);
+        }
+    }
+
+    const float scroll_h = std::max(0.0f, list_bottom - scroll_top);
+    const float max_scroll =
+        std::max(0.0f, static_cast<float>(order.size()) * 46.0f - scroll_h);
+    state->picker_scroll = std::clamp(state->picker_scroll, 0.0f, max_scroll);
+    if (ctx->scroll_delta != 0.0f && ctx->mouse_x >= modal.x &&
+        ctx->mouse_x <= modal.x + modal.w && ctx->mouse_y >= scroll_top &&
+        ctx->mouse_y <= list_bottom) {
+        state->picker_scroll =
+            std::clamp(state->picker_scroll - ctx->scroll_delta * 46.0f, 0.0f, max_scroll);
+        ctx->scroll_delta = 0.0f;
+    }
+
+    ui_clip(a, ctx, Rect{modal.x + 8.0f, scroll_top, modal.w - 16.0f, scroll_h});
+    ry = scroll_top - state->picker_scroll;
+    for (int row_i = 0; row_i < static_cast<int>(order.size()); ++row_i) {
+        const int i = order[static_cast<size_t>(row_i)];
         const Rect row{modal.x + 14.0f, ry, modal.w - 28.0f, 44.0f};
-        if (ry + row.h > list_y + list_h) break;
-        const UIInteraction in = ui_process_interaction(ctx, ui_hash_int(static_cast<uint64_t>(i), 0xfac5), row);
+        if (ry + row.h <= scroll_top) {
+            ry += 46.0f;
+            continue;
+        }
+        if (ry >= list_bottom) break;
+
+        std::string label;
+        std::string sub;
+        uint64_t tex = 0;
+        bool in_active = false;
+        if (gallery) {
+            const app::FaceEntry meta = app->libraryMeta(i);
+            label = meta.name.empty() ? meta.id : meta.name;
+            sub = meta.subgroup.empty()
+                      ? meta.group
+                      : (meta.group.empty() ? meta.subgroup : meta.group + " / " + meta.subgroup);
+            if (!meta.expression.empty()) sub = sub.empty() ? meta.expression : sub + " " + meta.expression;
+            tex = (i >= 0 && i < app::kMaxIdentities) ? state->library_tex[i] : 0;
+            in_active = app->identityIndexById(meta.id) >= 0;
+            if (in_active) sub = sub.empty() ? "in identities" : sub + "  -  in identities";
+        } else {
+            label = ids.labels[i];
+            const app::FaceEntry meta = app->faceMeta(i);
+            sub = meta.subgroup.empty()
+                      ? meta.group
+                      : (meta.group.empty() ? meta.subgroup : meta.group + " / " + meta.subgroup);
+            if (!meta.expression.empty()) sub = sub.empty() ? meta.expression : sub + " " + meta.expression;
+            tex = (i >= 0 && i < app::kMaxIdentities) ? state->identity_tex[i] : 0;
+        }
+
+        const UIInteraction in = ui_process_interaction(
+            ctx, ui_hash_int(static_cast<uint64_t>(i), gallery ? 0xfac7 : 0xfac5), row);
         if (in.hovered) ui_rect(a, ctx, row, t.bg_control_hover, 6.0f);
         const Rect th{row.x + 3.0f, row.y + 3.0f, 38.0f, 38.0f};
-        if (i < app::kMaxIdentities && state->identity_tex[i] != 0)
-            ui_image(a, ctx, th, state->identity_tex[i], Color{0xff, 0xff, 0xff, 0xff});
-        else {
+        if (tex != 0) {
+            ui_image(a, ctx, th, tex, Color{0xff, 0xff, 0xff, 0xff});
+        } else {
             ui_rect(a, ctx, th, t.bg_raised, 4.0f);
             ui_icon_center(a, ctx, th, ICON_USER_FILLED, t.text_muted, 18.0f);
         }
-        ui_text_bold(a, ctx, row.x + 50.0f, row.y + 6.0f,
-                     arena_fmt(a, "%s", ids.labels[i].c_str()), t.text, 12.5f);
-        app::FaceEntry meta = app->faceMeta(i);
-        const std::string sub = meta.subgroup.empty()
-                                    ? meta.group
-                                    : (meta.group.empty() ? meta.subgroup
-                                                          : meta.group + " / " + meta.subgroup);
-        if (!sub.empty() || !meta.expression.empty())
-            ui_text(a, ctx, row.x + 50.0f, row.y + 24.0f,
-                    arena_fmt(a, "%s %s", sub.c_str(), meta.expression.c_str()), t.text_dim,
-                    10.5f);
+        ui_text_bold(a, ctx, row.x + 50.0f, row.y + 6.0f, arena_fmt(a, "%s", label.c_str()),
+                     t.text, 12.5f);
+        if (!sub.empty()) {
+            ui_text(a, ctx, row.x + 50.0f, row.y + 24.0f, arena_fmt(a, "%s", sub.c_str()),
+                    t.text_dim, 10.5f);
+        }
+        if (in_active) {
+            ui_icon(a, ctx, row.x + row.w - 22.0f, row.y + 15.0f, ICON_CHECK, t.accent, 14.0f);
+        }
         if (in.clicked) choose(i, false, false);
         ry += 46.0f;
-        ++shown;
-    }
-    if (shown == 0) {
-        ui_text(a, ctx, modal.x + 24.0f, ry + 6.0f, "No matching faces.", t.text_muted, 12.5f);
     }
     ui_clip(a, ctx, Rect{0, 0, W, H});
+    if (order.empty()) {
+        const char* msg = (gallery && app->libraryCount() == 0) ? "The face library is empty."
+                                                                : "No matching faces.";
+        ui_text(a, ctx, modal.x + 24.0f, scroll_top + 6.0f, msg, t.text_muted, 12.5f);
+    }
     ctx->in_popup_layer = false;
 }
 
@@ -3221,12 +3370,12 @@ void faceforge_draw(Arena* frame, UIContext* ui, UIState* state) {
     }
 
     // Faces page: rebuild the metadata view once per frame and refresh the
-    // group list used by the filter. The thumbnails come from identity_tex,
+    // group list used by the filter. The thumbnails come from library_tex,
     // which the entry point uploads for the active library each frame.
     if (state->mode == AppMode::Faces && state->app) {
         state->faces_items.clear();
-        const int n = state->app->identityCount();
-        for (int i = 0; i < n; ++i) state->faces_items.push_back(state->app->faceMeta(i));
+        const int n = state->app->libraryCount();
+        for (int i = 0; i < n; ++i) state->faces_items.push_back(state->app->libraryMeta(i));
         state->faces_groups.clear();
         for (const app::FaceEntry& e : state->faces_items) {
             if (e.group.empty()) continue;

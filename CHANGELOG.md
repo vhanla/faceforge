@@ -14,9 +14,14 @@ Released versions match the git tags (`vX.Y.Z`).
   with name, character, group/subgroup, expression, tags and favorite flag,
   stored as a JSON index plus PNG crops under a `faces/` folder and loaded on
   startup.
-- Searchable identity picker (type-ahead over the whole library) for photo and
+- Searchable identity picker (type-ahead over the working set) for photo and
   video face assignments, replacing the old dropdown.
-- Right-click a detected face to add it to the library.
+- **Add identity from gallery**: a command-palette style picker that reuses a
+  saved library entry in the photo or video working set, ordered favorites first
+  then most recent, with fuzzy type-ahead search and a scrollable list.
+- Right-click a detected face to add it to the library; the action is disabled
+  (shown as *Already in face library*) when the face is already saved, matched by
+  its ArcFace embedding.
 - Video projects record the face-library order they were saved with, so face
   assignments resolve to the same entries across sessions.
 - Each file dialog remembers its own last folder, persisted in the settings.
@@ -37,6 +42,12 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- The persistent face library (the **Faces** page) is now separate from the
+  photo/video identity working set. The working set starts empty on startup and
+  is filled explicitly from a file, a detected face or *Add identity from
+  gallery*; deleting an identity from the photo or video panel no longer erases
+  it from the persistent library. Video projects still materialize the faces
+  they reference when restored.
 - `main` ships the native C++ UI (AMUIE widgets over GLFW/OpenGL); the Zig +
   DVUI UI is archived on the `legacy-zig` branch.
 - Build with two CMake projects (`build/` for the core, `build-native/` for the
