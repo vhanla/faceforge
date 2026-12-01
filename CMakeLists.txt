@@ -66,6 +66,15 @@ add_library(faceforge SHARED
     core/src/video.cpp
 )
 
+# The SIMD kernels in align.cpp state every float operation explicitly; stop the
+# compiler from contracting \`a * b + c\` into FMA (an explicit _mm256_fmadd_ps is
+# unaffected) so a kernel stays bit-identical to its scalar fallback, including
+# in FF_NATIVE_BUILD builds that enable FMA for every translation unit.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(core/src/align.cpp PROPERTIES
+        COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 target_include_directories(faceforge
     PUBLIC  core/include
     PRIVATE core/src "${FF_ORT_ROOT}/include"

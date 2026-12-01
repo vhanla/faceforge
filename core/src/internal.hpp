@@ -153,6 +153,14 @@ void paste_back(const cv::Mat& target, const cv::Mat& patch, const cv::Mat& matr
 void paste_soft(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matrix,
                 float blend);
 
+// Alpha-blends the uint8 `patch` into the uint8 `canvas` through the float
+// `mask` (0..1) with an overall opacity, doing the rounding like cv::convertTo
+// so the bytes match the OpenCV expression it replaced. Strides are in bytes;
+// 0 means the natural row size.
+void blend_rect(const float* mask, const uint8_t* patch, uint8_t* canvas, int w,
+                int h, float blend, int mask_stride, int patch_stride,
+                int canvas_stride);
+
 // Enhancers
 int enhance_gfpgan(Engine& e, const cv::Mat& bgr, const std::vector<ff_face>& faces,
                    cv::Mat& out, ff_progress_fn cb, void* user);

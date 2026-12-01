@@ -146,19 +146,14 @@ void paste_feathered(cv::Mat& canvas, const cv::Mat& patch, const cv::Mat& matri
     const int g = 2 * k + 1;
     cv::GaussianBlur(warped_mask, warped_mask, cv::Size(g, g), 0);
 
+    // One fused pass instead of the float copies of the rectangle and the five
+    // elementwise OpenCV passes (mask to BGR, two convertTo, three mul/add)
+    // that produced the same bytes.
     warped_mask /= 255.0f;
-    cv::Mat mask3;
-    cv::cvtColor(warped_mask, mask3, cv::COLOR_GRAY2BGR);
-    cv::Mat canvasf, patchf;
-    canvas(rect).convertTo(canvasf, CV_32FC3);
-    warped_patch.convertTo(patchf, CV_32FC3);
-
-    cv::Mat merged = mask3.mul(patchf) +
-                     (cv::Scalar::all(1.0) - mask3).mul(canvasf);
-    if (blend < 0.999f) {
-        merged = merged * blend + canvasf * (1.0f - blend);
-    }
-    merged.convertTo(canvas(rect), CV_8UC3);
+    blend_rect(warped_mask.ptr<float>(0), warped_patch.ptr<uint8_t>(0),
+               canvas.ptr<uint8_t>(rect.y) + static_cast<size_t>(rect.x) * 3,
+               rect.width, rect.height, blend, static_cast<int>(warped_mask.step),
+               static_cast<int>(warped_patch.step), static_cast<int>(canvas.step));
 }
 
 // Blends the original mouth region of the aligned original crop back over a

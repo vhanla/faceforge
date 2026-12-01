@@ -127,9 +127,33 @@ namespace {
 
 #if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
 
-bool have_avx2_blob() {
+bool have_avx2() {
     static const bool ok = __builtin_cpu_supports("avx2");
     return ok;
+}
+
+// Eight interleaved BGR pixels (24 bytes, read as 16 + 8 so no load leaves the
+// row) -> three float vectors. `pshufb` gathers each channel into the low
+// bytes of a register and `cvtepu8_epi32` widens it.
+__attribute__((target("avx2"), always_inline)) inline void load_bgr8(
+        const uint8_t* src, __m256& vb, __m256& vg, __m256& vr) {
+    const __m128i mb0 = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mb1 = _mm_setr_epi8(2, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mg0 = _mm_setr_epi8(1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mg1 = _mm_setr_epi8(0, 3, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mr0 = _mm_setr_epi8(2, 5, 8, 11, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mr1 = _mm_setr_epi8(1, 4, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    const __m128i hi = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src + 16));
+    const __m128i b8 = _mm_or_si128(_mm_shuffle_epi8(lo, mb0),
+                                    _mm_slli_si128(_mm_shuffle_epi8(hi, mb1), 6));
+    const __m128i g8 = _mm_or_si128(_mm_shuffle_epi8(lo, mg0),
+                                    _mm_slli_si128(_mm_shuffle_epi8(hi, mg1), 5));
+    const __m128i r8 = _mm_or_si128(_mm_shuffle_epi8(lo, mr0),
+                                    _mm_slli_si128(_mm_shuffle_epi8(hi, mr1), 5));
+    vb = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(b8));
+    vg = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(g8));
+    vr = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(r8));
 }
 
 // BGR interleaved -> planar float NCHW, eight pixels per iteration. Two exact
@@ -149,13 +173,6 @@ void to_blob_rect_avx2(const cv::Mat& bgr, int x, int y, int w, int h,
     const __m256 mean_v = _mm256_set1_ps(mean);
     const __m256 inv_v = _mm256_set1_ps(inv);
 
-    const __m128i mb0 = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    const __m128i mb1 = _mm_setr_epi8(2, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    const __m128i mg0 = _mm_setr_epi8(1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    const __m128i mg1 = _mm_setr_epi8(0, 3, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    const __m128i mr0 = _mm_setr_epi8(2, 5, 8, 11, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    const __m128i mr1 = _mm_setr_epi8(1, 4, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-
     for (int row = 0; row < h; ++row) {
         const uint8_t* p = bgr.ptr<uint8_t>(y + row) + static_cast<size_t>(x) * 3;
         float* rr = r_plane + static_cast<size_t>(row) * w;
@@ -163,23 +180,11 @@ void to_blob_rect_avx2(const cv::Mat& bgr, int x, int y, int w, int h,
         float* br = b_plane + static_cast<size_t>(row) * w;
         int col = 0;
         for (; col + 8 <= w; col += 8, p += 24) {
-            const __m128i lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-            const __m128i hi = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + 16));
-            const __m128i b8 = _mm_or_si128(_mm_shuffle_epi8(lo, mb0),
-                                            _mm_slli_si128(_mm_shuffle_epi8(hi, mb1), 6));
-            const __m128i g8 = _mm_or_si128(_mm_shuffle_epi8(lo, mg0),
-                                            _mm_slli_si128(_mm_shuffle_epi8(hi, mg1), 5));
-            const __m128i r8 = _mm_or_si128(_mm_shuffle_epi8(lo, mr0),
-                                            _mm_slli_si128(_mm_shuffle_epi8(hi, mr1), 5));
-            const __m256 vb = _mm256_mul_ps(
-                _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(b8)), mean_v), inv_v);
-            const __m256 vg = _mm256_mul_ps(
-                _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(g8)), mean_v), inv_v);
-            const __m256 vr = _mm256_mul_ps(
-                _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(r8)), mean_v), inv_v);
-            _mm256_storeu_ps(br + col, vb);
-            _mm256_storeu_ps(gr + col, vg);
-            _mm256_storeu_ps(rr + col, vr);
+            __m256 vb, vg, vr;
+            load_bgr8(p, vb, vg, vr);
+            _mm256_storeu_ps(br + col, _mm256_mul_ps(_mm256_sub_ps(vb, mean_v), inv_v));
+            _mm256_storeu_ps(gr + col, _mm256_mul_ps(_mm256_sub_ps(vg, mean_v), inv_v));
+            _mm256_storeu_ps(rr + col, _mm256_mul_ps(_mm256_sub_ps(vr, mean_v), inv_v));
         }
         for (; col < w; ++col, p += 3) {
             const float b = p[0], g = p[1], r = p[2];
@@ -202,7 +207,7 @@ void to_blob_rect(const cv::Mat& bgr, int x, int y, int w, int h,
                   float mean, float scale, std::vector<float>& out) {
     out.resize(static_cast<size_t>(w) * h * 3);
 #if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
-    if (have_avx2_blob()) {
+    if (have_avx2()) {
         to_blob_rect_avx2(bgr, x, y, w, h, mean, scale, out.data());
         return;
     }
@@ -256,6 +261,37 @@ void planes_to_bgr_scalar(int mode, const float* planes, int w, int h, uint8_t* 
     }
 }
 
+// Alpha-blends the uint8 patch into the uint8 canvas through the float mask.
+// The expression and the rounding mirror the OpenCV code it replaced exactly:
+// stage one is two rounded float products and a rounded float add ("mul" then
+// "+"), stage two is a single fused multiply-add like the addWeighted OpenCV
+// emits for "x * blend + canvas * (1 - blend)", and the byte comes from cvRound.
+// \`std::fmaf\` is correctly rounded on every target, so this matches the AVX2
+// kernel (and OpenCV's FMA dispatch path) bit for bit.
+void blend_rect_scalar(const float* mask, const uint8_t* patch, uint8_t* canvas,
+                       int w, int h, float blend, int mask_stride, int patch_stride,
+                       int canvas_stride) {
+    const bool with_blend = blend < 0.999f;
+    const float inv_blend = 1.0f - blend;
+    for (int y = 0; y < h; ++y) {
+        const float* mrow = reinterpret_cast<const float*>(
+            reinterpret_cast<const char*>(mask) + static_cast<size_t>(y) * mask_stride);
+        const uint8_t* prow = patch + static_cast<size_t>(y) * patch_stride;
+        uint8_t* crow = canvas + static_cast<size_t>(y) * canvas_stride;
+        for (int x = 0; x < w; ++x) {
+            const float m = mrow[x];
+            const float inv = 1.0f - m;
+            for (int k = 0; k < 3; ++k) {
+                const float pv = static_cast<float>(prow[x * 3 + k]);
+                const float cv = static_cast<float>(crow[x * 3 + k]);
+                float v = m * pv + inv * cv;
+                if (with_blend) v = std::fmaf(v, blend, cv * inv_blend);
+                crow[x * 3 + k] = cv::saturate_cast<uint8_t>(v);
+            }
+        }
+    }
+}
+
 #if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
 
 // Eight 0..255 int32 lanes -> eight packed bytes.
@@ -279,17 +315,11 @@ __attribute__((target("avx2"), always_inline)) inline __m256i round_to_int(__m25
     return _mm256_cvttps_epi32(_mm256_add_ps(fl, up));
 }
 
-template <int kMode>
-__attribute__((target("avx2")))
-void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int stride) {
-    const size_t plane = static_cast<size_t>(w) * static_cast<size_t>(h);
-    const __m256 one = _mm256_set1_ps(1.0f);
-    const __m256 zero = _mm256_setzero_ps();
-    const __m256 k127 = _mm256_set1_ps(127.5f);
-    const __m256 k255 = _mm256_set1_ps(255.0f);
-
-    // Eight pixels are 24 bytes, written as a 16-byte store plus an 8-byte
-    // store: bytes 0-15 hold pixels 0-4 and the blue byte of pixel 5.
+// Eight bytes per channel -> 24 interleaved BGR bytes, written as a 16-byte
+// store plus an 8-byte store: bytes 0-15 hold pixels 0-4 and the blue byte of
+// pixel 5, the rest are pixels 6-7.
+__attribute__((target("avx2"), always_inline)) inline void store_bgr8(
+        uint8_t* dst, __m128i b8, __m128i g8, __m128i r8) {
     const __m128i mb_lo =
         _mm_setr_epi8(0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5);
     const __m128i mg_lo =
@@ -302,6 +332,31 @@ void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int str
         _mm_setr_epi8(5, -1, -1, 6, -1, -1, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     const __m128i mr_hi =
         _mm_setr_epi8(-1, 5, -1, -1, 6, -1, -1, 7, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i lo = _mm_or_si128(
+        _mm_or_si128(_mm_shuffle_epi8(b8, mb_lo), _mm_shuffle_epi8(g8, mg_lo)),
+        _mm_shuffle_epi8(r8, mr_lo));
+    const __m128i hi = _mm_or_si128(
+        _mm_or_si128(_mm_shuffle_epi8(b8, mb_hi), _mm_shuffle_epi8(g8, mg_hi)),
+        _mm_shuffle_epi8(r8, mr_hi));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), lo);
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + 16), hi);
+}
+
+// cvRound plus the clamp from saturate_cast<uint8_t>.
+__attribute__((target("avx2"), always_inline)) inline __m256i to_byte(__m256 v) {
+    const __m256i i = _mm256_cvtps_epi32(v);
+    return _mm256_min_epi32(_mm256_set1_epi32(255),
+                            _mm256_max_epi32(_mm256_setzero_si256(), i));
+}
+
+template <int kMode>
+__attribute__((target("avx2")))
+void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int stride) {
+    const size_t plane = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 k127 = _mm256_set1_ps(127.5f);
+    const __m256 k255 = _mm256_set1_ps(255.0f);
 
     for (int y = 0; y < h; ++y) {
         uint8_t* row = out + static_cast<size_t>(y) * stride;
@@ -328,18 +383,8 @@ void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int str
                 ig = _mm256_cvttps_epi32(g);
                 ib = _mm256_cvttps_epi32(b);
             }
-            const __m128i r8 = pack_byte8(ir);
-            const __m128i g8 = pack_byte8(ig);
-            const __m128i b8 = pack_byte8(ib);
-            uint8_t* dst = row + static_cast<size_t>(x) * 3;
-            const __m128i lo = _mm_or_si128(
-                _mm_or_si128(_mm_shuffle_epi8(b8, mb_lo), _mm_shuffle_epi8(g8, mg_lo)),
-                _mm_shuffle_epi8(r8, mr_lo));
-            const __m128i hi = _mm_or_si128(
-                _mm_or_si128(_mm_shuffle_epi8(b8, mb_hi), _mm_shuffle_epi8(g8, mg_hi)),
-                _mm_shuffle_epi8(r8, mr_hi));
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), lo);
-            _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + 16), hi);
+            store_bgr8(row + static_cast<size_t>(x) * 3, pack_byte8(ib), pack_byte8(ig),
+                       pack_byte8(ir));
         }
         for (; x < w; ++x) {
             uint8_t* px = row + static_cast<size_t>(x) * 3;
@@ -362,6 +407,50 @@ void planes_to_bgr_avx2(const float* planes, int w, int h, uint8_t* out, int str
     }
 }
 
+// Same blend as blend_rect_scalar, eight pixels per iteration. The mask stays a
+// single float stream and the patch and canvas are read straight from their
+// bytes, so no float copy of the rectangle is needed. Stage one is kept as a
+// separate multiply and add (align.cpp is built with -ffp-contract=off), while
+// stage two uses one explicit FMA exactly like the scalar fallback.
+__attribute__((target("avx2,fma")))
+void blend_rect_avx2(const float* mask, const uint8_t* patch, uint8_t* canvas, int w,
+                     int h, float blend, int mask_stride, int patch_stride,
+                     int canvas_stride) {
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 vblend = _mm256_set1_ps(blend);
+    const __m256 vinv_blend = _mm256_set1_ps(1.0f - blend);
+    const bool with_blend = blend < 0.999f;
+
+    for (int y = 0; y < h; ++y) {
+        const float* mrow = reinterpret_cast<const float*>(
+            reinterpret_cast<const char*>(mask) + static_cast<size_t>(y) * mask_stride);
+        const uint8_t* prow = patch + static_cast<size_t>(y) * patch_stride;
+        uint8_t* crow = canvas + static_cast<size_t>(y) * canvas_stride;
+        int x = 0;
+        for (; x + 8 <= w; x += 8) {
+            const __m256 vm = _mm256_loadu_ps(mrow + x);
+            const __m256 vinv = _mm256_sub_ps(one, vm);
+            __m256 pb, pg, pr, cb, cg, cr;
+            load_bgr8(prow + static_cast<size_t>(x) * 3, pb, pg, pr);
+            load_bgr8(crow + static_cast<size_t>(x) * 3, cb, cg, cr);
+            __m256 vb = _mm256_add_ps(_mm256_mul_ps(vm, pb), _mm256_mul_ps(vinv, cb));
+            __m256 vg = _mm256_add_ps(_mm256_mul_ps(vm, pg), _mm256_mul_ps(vinv, cg));
+            __m256 vr = _mm256_add_ps(_mm256_mul_ps(vm, pr), _mm256_mul_ps(vinv, cr));
+            if (with_blend) {
+                vb = _mm256_fmadd_ps(vb, vblend, _mm256_mul_ps(cb, vinv_blend));
+                vg = _mm256_fmadd_ps(vg, vblend, _mm256_mul_ps(cg, vinv_blend));
+                vr = _mm256_fmadd_ps(vr, vblend, _mm256_mul_ps(cr, vinv_blend));
+            }
+            store_bgr8(crow + static_cast<size_t>(x) * 3, pack_byte8(to_byte(vb)),
+                       pack_byte8(to_byte(vg)), pack_byte8(to_byte(vr)));
+        }
+        if (x < w) {
+            blend_rect_scalar(mrow + x, prow + static_cast<size_t>(x) * 3,
+                              crow + static_cast<size_t>(x) * 3, w - x, 1, blend, 0, 0, 0);
+        }
+    }
+}
+
 #endif  // FF_ALIGN_X86 && GCC/Clang
 
 }  // namespace
@@ -370,7 +459,7 @@ void planes_to_bgr(int mode, const float* planes, int w, int h, uint8_t* out,
                    int stride) {
     if (stride <= 0) stride = w * 3;
 #if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
-    if (have_avx2_blob()) {
+    if (have_avx2()) {
         if (mode == 0) {
             planes_to_bgr_avx2<0>(planes, w, h, out, stride);
         } else {
@@ -380,6 +469,23 @@ void planes_to_bgr(int mode, const float* planes, int w, int h, uint8_t* out,
     }
 #endif
     planes_to_bgr_scalar(mode, planes, w, h, out, stride);
+}
+
+void blend_rect(const float* mask, const uint8_t* patch, uint8_t* canvas, int w,
+                int h, float blend, int mask_stride, int patch_stride,
+                int canvas_stride) {
+    if (mask_stride <= 0) mask_stride = w * static_cast<int>(sizeof(float));
+    if (patch_stride <= 0) patch_stride = w * 3;
+    if (canvas_stride <= 0) canvas_stride = w * 3;
+#if FF_ALIGN_X86 && (defined(__GNUC__) || defined(__clang__))
+    if (have_avx2() && __builtin_cpu_supports("fma")) {
+        blend_rect_avx2(mask, patch, canvas, w, h, blend, mask_stride, patch_stride,
+                        canvas_stride);
+        return;
+    }
+#endif
+    blend_rect_scalar(mask, patch, canvas, w, h, blend, mask_stride, patch_stride,
+                      canvas_stride);
 }
 
 void l2_normalize(float* v, int n) {

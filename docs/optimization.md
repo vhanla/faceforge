@@ -269,19 +269,43 @@ it) that no code read; it is gone.
 
 | case | canvas | full canvas | rectangle | speedup |
 | --- | --- | ---: | ---: | ---: |
-| `paste_back`, 128 patch | 1920x1080 | 73.4-75.0 ms | 4.2-4.7 ms | 16-17x |
-| `paste_back`, 128 patch | 3840x2160 | 276-477 ms | 7.1-8.4 ms | 39-56x |
-| `paste_soft` 0.8, 512 patch | 1920x1080 | 98.5-101.4 ms | 17.1-19.9 ms | 5.1-5.8x |
-| `paste_soft` 0.8, 512 patch | 3840x2160 | 371-560 ms | 20.1-25.2 ms | 18-22x |
+| `paste_back`, 128 patch | 1920x1080 | 78.8-79.3 ms | 2.97-3.06 ms | ~26x |
+| `paste_back`, 128 patch | 3840x2160 | 306-307 ms | 6.8-7.0 ms | 44-45x |
+| `paste_soft` 0.8, 512 patch | 1920x1080 | 106.1-106.4 ms | 9.9-10.0 ms | 10.6x |
+| `paste_soft` 0.8, 512 patch | 3840x2160 | 407-410 ms | 13.4-14.1 ms | 29-31x |
 
 The 4K ranges are the spread over the repeated runs on a machine with a browser
-and an editor competing for the memory bus. A 1080p frame with six faces drops
-from ~0.45 s to ~28 ms of pasting. The large-canvas case wins most because the
-rectangle size depends on the face, not on the frame.
+and an editor competing for the memory bus. The large-canvas case wins most
+because the rectangle size depends on the face, not on the frame: six faces of
+swapper pasting on a 1080p frame fall from ~0.45 s to under 20 ms.
 
-For GFPGAN the remaining ~20 ms at 1080p is the blend inside the rectangle:
-three float multiplies over a 512x512 patch whose destination is a few hundred
-pixels wide, not the frame.
+#### Fused feathered blend
+
+Inside the rectangle the blend still used OpenCV: `cvtColor` to expand the mask
+to three float channels, two `convertTo` calls for the patch and canvas copies,
+three elementwise `mul`/`add` passes and a `convertTo` back. `blend_rect()`
+reads the single-channel float mask and the raw patch and canvas bytes and
+writes the canvas bytes in one pass, scalar or AVX2 (eight pixels per
+iteration), so the float copy of the rectangle and the intermediate Mats
+disappear. The `rectangle` column above already uses it.
+
+The bytes match OpenCV exactly. Stage one is `mask*patch + (1-mask)*canvas`
+with two rounded float products and a rounded add (`Mat::mul` plus `+`). Stage
+two is `merged*blend + canvas*(1-blend)`, which OpenCV evaluates through
+`addWeighted` and, on an FMA CPU, as `fma(merged, blend, canvas*(1-blend))`;
+the kernel issues exactly that one `vfmadd` and the scalar fallback calls
+`std::fmaf`, which is correctly rounded, so both agree bit for bit. The final
+byte is `cvRound`, as in `saturate_cast<uchar>`. Getting the last bit right
+needed `align.cpp` to build with `-ffp-contract=off`: without it GCC fuses the
+two stage-one products into an FMA and the tie cases round the other way. An
+explicit `_mm256_fmadd_ps` is unaffected, so `FF_NATIVE_BUILD`, which enables
+FMA for every translation unit, now produces the same bytes as the generic
+build.
+
+`ffpaste` diffs the fused blend against the OpenCV expression over random
+rectangles, masks biased towards exact 0.5 and pixel values chosen to land on
+half-integer results, and reports zero mismatches for both the AVX2 kernel and
+the scalar fallback.
 
 `build/ffpaste` checks the rectangle version against a copy of the old
 full-canvas algorithm over 384 combinations (two canvases, two patch sizes,
@@ -294,9 +318,10 @@ build/ffpaste 30
 ```
 
 The end-to-end checks are byte-identical too: the GUI video export has the same
-`md5sum` as before the change, and `ffbench --stage swap` writes the same
+`md5sum` as before the change, `ffbench --stage swap` writes the same
 `bench/results/last_swap.png` (that also covers the inswapper plane conversion
-above).
+above), and a full `ffbench --stage full --enhancer gfpgan` run writes the same
+`bench/results/last_full.png`, which drives the GFPGAN paste through the models.
 
 ### Loops examined and left alone
 
