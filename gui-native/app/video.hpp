@@ -270,6 +270,11 @@ public:
     bool cur_dirty = false;
     bool res_dirty = false;
 
+    // Reusable full-frame scratch for renderFrame (worker thread only). Saves
+    // two alloc+zero passes and a full-frame copy per processed frame.
+    std::vector<uint8_t> scratch_;
+    std::vector<uint8_t> ebuf_;
+
     VideoJob job = VideoJob::None;
     uint32_t progress = 0;
     uint32_t job_done_frames = 0;

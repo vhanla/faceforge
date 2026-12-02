@@ -151,6 +151,10 @@ int Engine::sessionsLoaded() const {
     return ptr ? ff_engine_sessions_loaded(ptr) : 0;
 }
 
+bool Engine::takeAutoRelease() {
+    return ptr && ff_engine_take_auto_release(ptr) != 0;
+}
+
 bool Engine::detect(const Image& img, ff_face* out, int max_faces, int* out_count) const {
     return ptr && ff_detect(ptr, img.data, img.width, img.height, img.stride, out,
                             max_faces, out_count) == FF_OK;

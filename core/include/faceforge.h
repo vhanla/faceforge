@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define FF_ABI_VERSION 9
+#define FF_ABI_VERSION 10
 
 /* Return codes */
 #define FF_OK 0
@@ -121,6 +121,12 @@ int32_t ff_engine_set_restore_mouth(ff_engine* engine, int32_t on);
 
 /* Number of models currently resident. */
 int32_t ff_engine_sessions_loaded(const ff_engine* engine);
+
+/* Returns 1 (and clears it) when the most recent model call could not allocate
+ * and recovered by releasing every cached model, then retrying once. The
+ * session caches rebuild lazily, so the caller only needs it to report what
+ * happened; 0 means no recovery. */
+int32_t ff_engine_take_auto_release(ff_engine* engine);
 
 /* Run SCRFD on a BGR image. Writes at most `max_faces` into `out_faces`.
  * `out_count` receives the total written. Faces are sorted by score. */

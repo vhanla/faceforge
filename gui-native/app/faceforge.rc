@@ -1,0 +1,13 @@
+// Windows resources for faceforge-gui.exe. Compiled by rc.exe (MSVC) or
+// windres (MinGW); CMakeLists.txt adds the include path that resolves the name
+// below.
+//
+//   1 ICON - the application icon used by Explorer, the task bar and Alt+Tab
+//            (RT_GROUP_ICON plus its RT_ICON images). Windows reads the icon
+//            with the lowest ID when the executable itself is used as an icon.
+//
+// The application manifest is not listed here: CMake embeds a .manifest source
+// by itself (see faceforge.manifest), and doing it both ways makes the linker
+// report a duplicate MANIFEST resource.
+
+1 ICON "faceforge.ico"

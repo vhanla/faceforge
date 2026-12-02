@@ -21,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -514,7 +515,9 @@ int32_t ff_ffmpeg_probe(const char* ffmpeg, char* out, int32_t out_len) {
 int32_t ff_fs_mkdirs(const char* path) {
     if (!path || !*path) return FF_ERR_INVALID;
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(path), ec);
+    // u8path so a UTF-8 path reaches the file system on Windows, where the
+    // narrow std::filesystem::path overloads use the ANSI code page.
+    std::filesystem::create_directories(std::filesystem::u8path(path), ec);
     return ec ? FF_ERR_IO : FF_OK;
 }
 
@@ -522,25 +525,16 @@ int32_t ff_file_read(const char* path, uint8_t** out_data, int32_t* out_size) {
     if (!path || !out_data) return FF_ERR_INVALID;
     *out_data = nullptr;
     if (out_size) *out_size = 0;
-    FILE* f = std::fopen(path, "rb");
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) return FF_ERR_IO;
-    std::fseek(f, 0, SEEK_END);
-    const long size = std::ftell(f);
-    if (size < 0) {
-        std::fclose(f);
-        return FF_ERR_IO;
-    }
-    std::fseek(f, 0, SEEK_SET);
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    if (size < 0) return FF_ERR_IO;
+    f.seekg(0, std::ios::beg);
     auto* data = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(size)));
-    if (!data && size > 0) {
-        std::fclose(f);
-        return FF_ERR_NOMEM;
-    }
-    const size_t got = size > 0
-                           ? std::fread(data, 1, static_cast<size_t>(size), f)
-                           : 0;
-    std::fclose(f);
-    if (got != static_cast<size_t>(size)) {
+    if (!data && size > 0) return FF_ERR_NOMEM;
+    if (size > 0) f.read(reinterpret_cast<char*>(data), size);
+    if (!f && size > 0) {
         std::free(data);
         return FF_ERR_IO;
     }
@@ -551,34 +545,32 @@ int32_t ff_file_read(const char* path, uint8_t** out_data, int32_t* out_size) {
 
 int32_t ff_file_write(const char* path, const uint8_t* data, int32_t size) {
     if (!path || (!data && size > 0)) return FF_ERR_INVALID;
-    FILE* f = std::fopen(path, "wb");
+    std::ofstream f(std::filesystem::u8path(path),
+                    std::ios::binary | std::ios::trunc);
     if (!f) return FF_ERR_IO;
-    const size_t wrote = size > 0
-                             ? std::fwrite(data, 1, static_cast<size_t>(size), f)
-                             : 0;
-    const bool ok = wrote == static_cast<size_t>(size);
-    if (std::fclose(f) != 0 || !ok) return FF_ERR_IO;
-    return FF_OK;
+    if (size > 0) f.write(reinterpret_cast<const char*>(data), size);
+    f.close();  // sets failbit when the flush/close fails, e.g. a full disk
+    return f ? FF_OK : FF_ERR_IO;
 }
 
 int32_t ff_file_exists(const char* path) {
     if (!path) return 0;
     std::error_code ec;
-    return std::filesystem::is_regular_file(std::filesystem::path(path), ec) ? 1 : 0;
+    return std::filesystem::is_regular_file(std::filesystem::u8path(path), ec) ? 1 : 0;
 }
 
 int32_t ff_file_remove(const char* path) {
     if (!path) return FF_ERR_INVALID;
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::path(path), ec);
+    std::filesystem::remove(std::filesystem::u8path(path), ec);
     return ec ? FF_ERR_IO : FF_OK;
 }
 
 int32_t ff_file_copy(const char* src, const char* dst) {
     if (!src || !dst) return FF_ERR_INVALID;
     std::error_code ec;
-    std::filesystem::copy_file(std::filesystem::path(src),
-                               std::filesystem::path(dst),
+    std::filesystem::copy_file(std::filesystem::u8path(src),
+                               std::filesystem::u8path(dst),
                                std::filesystem::copy_options::overwrite_existing,
                                ec);
     return ec ? FF_ERR_IO : FF_OK;

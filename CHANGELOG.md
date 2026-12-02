@@ -8,8 +8,28 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Added
+
+- Automatic model release when memory runs out. If a CUDA allocation fails
+  mid-job the engine unloads every session and retries the step, and the GUI
+  reports "Ready - released models to free memory" so the recovery is visible.
+  Only a real release is reported: with unload-on-finish enabled every run
+  frees the models anyway. The C ABI adds `ff_engine_take_auto_release`
+  (`FF_ABI_VERSION` 10).
+- The native GUI builds and runs on Windows (MSVC + Ninja). It ships as a
+  windows-subsystem binary (no console on launch), embeds the application icon
+  and a Windows 10/11 manifest, and its file and folder dialogs call the wide
+  Win32 API so accented paths load correctly.
+
 ### Fixed
 
+- Video analysis no longer rewrites the whole project file on every chunk. The
+  JSON grows with the sample list, so the old code was O(n^2) and held the data
+  lock while building it, stalling the UI on long clips; it now persists every
+  20 chunks, with the worker and `poll()` writing the final state.
+- The Windows video build copies the OpenCV videoio backend DLLs
+  (ffmpeg/msmf) next to `opencv_world`, without which no video file could be
+  opened.
 - The Windows build compiles again: the borderless window chrome used
   `SM_CXSIZEBORDER`, which does not exist in the Win32 API, so every MSVC
   build failed. The resize border now uses `SM_CXSIZEFRAME` plus
@@ -20,6 +40,17 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Changed
 
+- One AVX2 translation unit for every compiler. The kernels were
+  `__attribute__((target("avx2,fma")))`, which only GCC and Clang compile, so
+  the Windows build silently ran the scalar fallbacks everywhere; all five now
+  live in `simd_avx2.cpp` behind a runtime probe and MSVC gets the same fast
+  paths (GFPGAN 512 conversion 17.4 ms -> 0.31 ms).
+- The feathered paste is applied in place. It only rewrites the patch
+  rectangle, so `ff_process`, `ff_swap_face` and `ff_paste_patch` (which now
+  accepts `out == canvas`) no longer copy the whole frame per face, and the GUI
+  photo and video paths paste into the same buffer; the video renderer also
+  reuses its full-frame scratch buffers and lets the enhancer output trade
+  buffers instead of copying back. Output bytes are unchanged.
 - Studio retouch is now incremental: a new out-of-place `ff_blend_mask_rect`
   writes only the rectangle that changed, into a persistent display buffer, so
   painting a stroke no longer clones the result nor resamples and blends the

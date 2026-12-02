@@ -1634,6 +1634,10 @@ void App::poll() {
     const bool ok = job_ok_.load(std::memory_order_acquire);
     const bool cancelled = job_cancelled_.load(std::memory_order_acquire);
     const JobKind kind = job_kind_plain_;
+    // Consumed at job completion (not per frame) so a release that happens
+    // mid-job is still reported. Only meaningful while models are kept
+    // loaded: with unload enabled every run releases them anyway.
+    const bool released = !job_unload_ && engine.takeAutoRelease();
 
     if (ok) {
         takePendingResult();
@@ -1642,7 +1646,10 @@ void App::poll() {
         if (!provider_name.empty()) provider_published = provider_name;
         stage_value_.store(static_cast<uint32_t>(Stage::Done), std::memory_order_relaxed);
         progress_value_.store(1000, std::memory_order_relaxed);
-        setStatus("Ready", false);
+        setStatus(released
+                      ? "Ready \xC2\xB7 released models to free memory"
+                      : "Ready",
+                  false);
     } else if (cancelled) {
         setStatus("Cancelled", false);
         stage_value_.store(static_cast<uint32_t>(Stage::Idle), std::memory_order_relaxed);
@@ -1980,10 +1987,12 @@ bool App::composeResult() {
         // release the buffers.
         if (cancelRequested()) return false;
         const Patch& p = patches[proc_level][i];
-        if (!ff::pastePatch(cur, p.img, p.matrix, &next)) {
+        // The blend only rewrites the patch rectangle, so patches accumulate
+        // in place: no full-frame copy per face (next stays reserved for the
+        // enhancer / grain / upscale passes below).
+        if (!ff::pastePatch(cur, p.img, p.matrix, &cur)) {
             return jobFail("Patch paste failed");
         }
-        std::swap(cur, next);
     }
 
     std::vector<ff_face> active_faces;

@@ -30,8 +30,8 @@ eight mask bytes at once and skips untouched blocks entirely.
 - AVX2/FMA kernel: eight pixels per iteration. The eight mask bytes become
   eight alpha floats, three constant permutes expand them to the 24 interleaved
   channels, and FMA blends two vectors per group.
-- Runtime dispatch via `__builtin_cpu_supports("avx2")` / `("fma")`, scalar
-  fallback otherwise (including MSVC, which is not targeted by the dispatch).
+- Runtime dispatch via `simd::available()` (see "One AVX2 translation unit"
+  below), scalar fallback otherwise.
 - The non-same-size path (downscaled preview mask) now resamples the mask once
   with OpenCV and reuses the same kernel instead of doing a float bilinear
   sample per destination pixel.
@@ -323,6 +323,41 @@ The end-to-end checks are byte-identical too: the GUI video export has the same
 above), and a full `ffbench --stage full --enhancer gfpgan` run writes the same
 `bench/results/last_full.png`, which drives the GFPGAN paste through the models.
 
+#### Pasting without a second full-frame copy
+
+The feathered blend only ever rewrites the patch's destination rectangle, but
+every caller used to route it through a new full-frame Mat and copy that back:
+
+- `ff_process` cloned the canvas once per face (`paste_back(swapped, ...)`
+  copied the whole image, then the next face overwrote the previous Mat).
+- `ff_swap_face` and `ff_paste_patch` built a full-size result Mat and then
+  copied it row by row into the caller's buffer.
+- The GUI photo composer and the video renderer ping-ponged two full-frame
+  buffers so the out-of-place paste had somewhere to write.
+
+Two small changes remove all of it:
+
+- `paste_soft` (the feathered blend) is now called directly on the canvas, in
+  place. Its mask is zero outside the rectangle and it reads only the patch and
+  the destination pixels, so updating the canvas in place is exactly equivalent
+  to updating a copy.
+- `ff_paste_patch` accepts `out_bgr == canvas_bgr` and skips its copy in that
+  case; out-of-place callers keep the previous behaviour. The GUI photo and video
+  paths now pass the same buffer, and the video renderer also keeps its
+  full-frame scratch buffers (`scratch_`, `ebuf_`) as members, so a processed
+  frame no longer allocates and zeroes two fresh buffers and the enhancer output
+  trades buffers instead of being copied back.
+
+Measured on the Windows machine: a 6-face 1080p photo job drops six full-frame
+copies (about 37 MiB of read-modify-write), and the video export drops one copy
+per face per frame plus two allocations per frame. A standalone oracle that
+diffs the in-place paste against the out-of-place paste over a padded canvas
+reports `inplace_diff=0`, and the full-frame outputs are unchanged:
+`bench/results/last_full.png`, `last_swap.png`, and the oracle's
+`oracle_paste.png`, `oracle_swapface.png` and `oracle_process.png` keep their
+MD5s. The cached JPEGs of a 6-face test clip are byte-identical before and after
+the video change.
+
 ### Studio retouch: rectangle blend and incremental display
 
 `ff_blend_mask` above made the per-stroke blend cheap, but the whole display was
@@ -359,9 +394,51 @@ after every batch of edits (hundreds of millions of samples, zero mismatches).
 cmake --build build -j
 build/ffblend verify
 ```
+### One AVX2 translation unit for every compiler
+
+The vector kernels used to be `__attribute__((target("avx2,fma")))` functions,
+which only GCC and Clang can compile. MSVC has no per-function target attribute,
+so the Windows build silently ran the scalar fallbacks everywhere: `ffblob`
+reported `simd == scalar` and GFPGAN's 512x512 conversion took **17.4 ms**
+instead of 0.31 ms.
+
+The five kernels (`to_blob_rect`, `planes_to_bgr`, `blend_rect`, `blend_row_out`,
+`blend_mask_same_size`) now live in `core/src/simd_avx2.cpp`, the only file
+compiled with the ISA enabled (MSVC: `/arch:AVX2 /fp:precise`; GCC and Clang:
+`-mavx2 -mfma -ffp-contract=off`). `core/src/simd.hpp` holds the declarations and
+the runtime probe: `__builtin_cpu_supports("avx2")` and `("fma")` on GCC/Clang,
+`__cpuid` plus `_xgetbv` on MSVC. Every entry point is called behind
+`simd::available()` and the scalar fallbacks stay in `align.cpp` and `engine.cpp`,
+so a packaged binary still runs on a CPU without AVX2 and both platforms compile
+one implementation instead of an attribute-tagged copy.
+
+Measured on the Windows machine (same i5-4590 as the reference machine, MSVC
+14.51, generic build). Both benchmarks print `bit-identical` before timing, and a
+differential check of `blend_rect` against the scalar path over 1440 geometries
+(widths 1-40, both blend levels, padded strides) reports zero differing bytes:
+
+| kernel | case | scalar | AVX2 | speedup |
+| --- | --- | ---: | ---: | ---: |
+| `to_blob_rect` | 112x112 | 0.022 ms | 0.007 ms | 3.1x |
+| `to_blob_rect` | 640x640 | 0.90 ms | 0.36 ms | 2.5x |
+| `to_blob_rect` | 256x256 | 0.12 ms | 0.05 ms | 2.4x |
+| `planes_to_bgr` (GFPGAN) | 512x512 | 17.4 ms | 0.31 ms | 56x |
+| `planes_to_bgr` (ESRGAN x2) | 512x512 | 1.14 ms | 0.16 ms | 6.9x |
+| `planes_to_bgr` (ESRGAN x4) | 1024x1024 | 4.7 ms | 1.45 ms | 3.3x |
+
+The scalar plane conversion is several times slower under MSVC than under GCC
+(17.4 ms versus 3.5-3.9 ms on the same CPU), which is the same rounding work
+the AVX2 kernel removes.
+
 ### Loops examined and left alone
 
 - Per-row `memcpy` paths are already handled by the C library.
+- The `emap` projection is a 512x512 float matmul accumulated in double, but it
+  measures **0.10 ms** per face (it is cache-resident and 512-wide), so an AVX2
+  FMA version would save a few microseconds against 100+ ms of GPU work.
+- `l2_normalize` runs on 512 floats (a few microseconds) and `restore_mouth`
+  blends a 128x128 patch with OpenCV; both are already below the noise floor of
+  a job.
 
 ## Builds
 
@@ -372,8 +449,38 @@ for local benchmarking:
 cmake -S . -B build -DFF_NATIVE_BUILD=ON
 ```
 
-Packaged builds must stay OFF so they remain portable; the runtime dispatch
-already gives them the vector kernels on AVX2-class CPUs.
+Packaged builds must stay OFF so they remain portable: the kernels themselves
+are always compiled with the ISA in `simd_avx2.cpp` and selected at runtime, so
+the generic build already gets them on AVX2-class CPUs.
+
+## GPU inference is the floor
+
+Measured on this machine: inference is ~95% of a job and the CUDA provider is
+already at its floor for the GTX 1650, so the CPU work above (and everything
+else in this file) is chasing the remaining few percent. A standalone probe into
+ONNX Runtime 1.26 (CUDA 12) confirmed that none of the usual levers help here.
+Per-model times (batch 1, warm, median): inswapper 104 ms, GFPGAN-512 159 ms,
+det_10g 640 17.5 ms, ArcFace 112 12.6 ms, ESRGAN x2 512 867 ms, ESRGAN x4 256
+864 ms. A full 6-face `ffbench --stage full --enhancer gfpgan` is 1650 ms, of
+which the CPU side is only ~86 ms: detect ~4.5 ms, embed ~0.4 ms, swap
+~6.3 ms/face and enhance ~7.3 ms/face, the rest of each stage being GPU.
+
+Tried and rejected (all within noise or slower):
+
+- `cudnn_conv_algo_search=EXHAUSTIVE` and `cudnn_conv_use_max_workspace=1`:
+  no gain, more VRAM.
+- `enable_cuda_graph=1`: inswapper's dynamic input shape prevents capture.
+- `do_copy_in_default_stream=0`: no gain; the default (1) is already correct.
+- `ORT_PARALLEL` and explicit intra/inter-op thread counts: slower
+  (165 ms versus 157 ms for inswapper).
+- Face batching: inswapper and GFPGAN are fixed batch 1, so faces cannot be
+  batched; ESRGAN is dynamic but is not used per-face.
+
+The settings this build ships (SEQUENTIAL execution, HEURISTIC conv search,
+`kSameAsRequested` arena, `do_copy_in_default_stream=1`, CUDA graph off) are the
+best measured combination on this card. On newer hardware with tensor cores the
+picture can change (TF32/FP16 IO, TensorRT EP, CUDA graphs, larger batches), but
+none of that applies to a 4 GB Turing card.
 
 ## TODO for newer hardware
 
@@ -398,9 +505,9 @@ build as the baseline and select kernels at runtime.
   DirectML, QNN, WebGPU. This build ships ORT 1.31 with CUDA; the provider
   selection already goes through `ff_options`, so adding one is a localized
   change in `core/src/ort_session.cpp`.
-- **GPU side (separate track)**: CUDA graphs, TensorRT EP, FP16 IO and arena
-  reuse. The current i5 machine has a small 4 GB card, so memory strategy
-  matters more than instruction selection there.
+- **GPU side**: see "GPU inference is the floor" above. CUDA graphs, TensorRT
+  EP, FP16 IO and arena reuse are the next levers, but the measured provider
+  options give nothing on the 4 GB Turing card, so they wait for newer hardware.
 
 ## GUI-side TODO
 

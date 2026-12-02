@@ -724,12 +724,14 @@ void Video::openPath(const std::string& path) {
     std::string derr;
     if (!decoder_.open(path.c_str(), &derr)) {
         err = "Cannot open this video. Check the file and the codec.";
+        setStatus(err, true);
         return;
     }
     const ff::Video::Info info = decoder_.info();
     if (info.width <= 0 || info.height <= 0) {
         decoder_.close();
         err = "The video has no decodable video stream.";
+        setStatus(err, true);
         return;
     }
     info_ = info;
@@ -1844,12 +1846,13 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
     int32_t ids[kVideoMaxFaces];
     idsForFrame(frame, n, ids);
 
-    std::vector<uint8_t> ping(bytes);
-    std::vector<uint8_t> pong(bytes);
-    std::memcpy(ping.data(), work->data, bytes);
+    // Reusable full-frame scratch: a processed frame no longer allocates and
+    // zeroes two fresh buffers per call. Both grow only when the geometry does.
+    if (scratch_.size() < bytes) scratch_.resize(bytes);
+    if (ebuf_.size() < bytes) ebuf_.resize(bytes);
+    std::memcpy(scratch_.data(), work->data, bytes);
 
-    ff::Image cur = ff::Image::borrow(ping.data(), W, H, W * 3);
-    ff::Image next = ff::Image::borrow(pong.data(), W, H, W * 3);
+    ff::Image cur = ff::Image::borrow(scratch_.data(), W, H, W * 3);
 
     const int id_count = host_ ? host_->identityCount() : 0;
     const int def = host_ ? host_->defaultIdentity() : 0;
@@ -1879,25 +1882,21 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
         bool swap_ok = false;
         ff::Image patch = engine.swapPatch(cur, embedding, faces[i], matrix, &swap_ok);
         if (!swap_ok || !patch.valid()) continue;
-        ff::Image canvas = ff::Image::borrow(cur.data, cur.width, cur.height, cur.stride);
-        if (!ff::pastePatch(canvas, patch, matrix, &next)) continue;
-        // Swap the ping/pong roles.
-        std::swap(ping, pong);
-        cur = ff::Image::borrow(ping.data(), W, H, W * 3);
-        next = ff::Image::borrow(pong.data(), W, H, W * 3);
+        // Paste in place: the feathered blend only rewrites the patch
+        // rectangle, so the frame buffer needs no full-frame copy per face.
+        if (!ff::pastePatch(cur, patch, matrix, &cur)) continue;
         act_faces[act_n++] = faces[i];
     }
 
     if (quality == VideoQuality::High && act_n > 0 && !enhancer_failed && job_enhancer_ != 0) {
         engine.setEnhancer(job_enhancer_);
-        ff::Image en = ff::Image::borrow(pong.data(), W, H, W * 3);
-        std::vector<uint8_t> ebuf(bytes);
-        // enhance writes into en->data; the output must be a separate buffer.
-        en.data = ebuf.data();
-        en.stride = W * 3;
+        // enhance writes a complete frame into a separate buffer; the two
+        // scratch buffers then trade roles instead of copying the result back.
+        ff::Image en = ff::Image::borrow(ebuf_.data(), W, H, W * 3);
         const bool enh_ok = engine.enhance(cur, act_faces, act_n, &en);
         if (enh_ok) {
-            std::memcpy(cur.data, ebuf.data(), bytes);
+            std::swap(scratch_, ebuf_);
+            cur = ff::Image::borrow(scratch_.data(), W, H, W * 3);
         } else {
             enhancer_failed = true;
             engine.setEnhancer(0);
@@ -2057,6 +2056,7 @@ bool Video::runAnalyze() {
     for (int64_t f = job_from_; f <= job_to_; f += job_chunk_) total += 1;
     job_total_atomic_.store(std::max<uint32_t>(1, total), std::memory_order_relaxed);
     uint32_t done_chunks = 0;
+    int chunks_since_save = 0;
 
     std::vector<VidSample> batch;
     for (int64_t start = job_from_; start <= job_to_ && !cancel_.load(std::memory_order_acquire);
@@ -2092,7 +2092,15 @@ bool Video::runAnalyze() {
         }
         if (!batch.empty()) {
             mergeSamples(batch, start, end);
-            saveProject();
+            // Rewriting the whole project on every chunk is O(n^2) in the number
+            // of frames analysed (the JSON grows with the sample list) and it
+            // holds data_mu_ while building it, which stalls the UI thread on
+            // long clips. Persist every so many chunks; poll() writes the final
+            // state when the job ends, and cancelling still keeps this work.
+            if (++chunks_since_save >= 20) {
+                saveProject();
+                chunks_since_save = 0;
+            }
         }
         if (!cancel_.load(std::memory_order_acquire)) {
             markChunk(start, end);

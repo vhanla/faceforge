@@ -176,13 +176,15 @@ Tested on Linux with:
 | FFmpeg | any recent build, `ffmpeg` on `PATH` (video export) |
 | GPU | NVIDIA GTX 1650, 4 GB |
 
-Windows is supported through MSVC (Visual Studio 2022 Build Tools, C++17) or
-MinGW-w64, with OpenCV 4.x and the `onnxruntime-win-x64-*` packages. CUDA,
-cuDNN and ONNX Runtime 1.31 are current for either OS.
+Windows is supported through MSVC (Visual Studio 2022 Build Tools or newer,
+C++17) or MinGW-w64, with OpenCV 4.x and the `onnxruntime-win-x64-*` packages.
+CUDA, cuDNN and ONNX Runtime 1.31 are current for either OS.
 
 CPU-only operation needs the `cpu` ONNX Runtime package and no CUDA. On Linux
 set `ORT_FLAVOR=cpu scripts/fetch_deps.sh`; on Windows use
-`.\scripts\fetch_deps.ps1 -Flavor cpu`.
+`.\scripts\fetch_deps.ps1 -Flavor cpu`, and
+`.\scripts\fetch_deps.ps1 -Flavor gpu_cuda12 -Version 1.26.0` for the CUDA 12
+runtime.
 
 ### Platform notes
 
@@ -194,11 +196,14 @@ core, so the GUI has no platform-specific clock code.
 
 Model and image paths are opened with `std::filesystem::u8path` and
 `cv::imdecode`/`cv::imencode`, so folders and filenames with accents or other
-non-ASCII characters work on Windows. `windows.h` is included with `NOMINMAX`
-to keep `std::min`/`std::max` intact. On Windows the core build copies
-`faceforge.dll`, the ONNX Runtime provider DLLs and the OpenCV runtime DLLs next
-to the executables, and the GUI target copies them into `build-native`, so that
-directory is self-contained.
+non-ASCII characters work on Windows. The native file choosers call the wide
+comdlg32 API and hand the app UTF-8, so picking a file from an accented folder
+round-trips too. `windows.h` is included with `NOMINMAX` to keep
+`std::min`/`std::max` intact. On Windows the core build copies `faceforge.dll`,
+the ONNX Runtime provider DLLs, the OpenCV runtime DLLs and the
+`opencv_videoio_*` backends next to the executables (the last are separate
+plugin DLLs that `cv::VideoCapture` loads at runtime), and the GUI target copies
+them into `build-native`, so that directory is self-contained.
 
 ## Quick start
 
@@ -225,8 +230,9 @@ scripts/build.sh
 ### Windows (PowerShell)
 
 ```powershell
-# 1. ONNX Runtime SDK
+# 1. ONNX Runtime SDK (default: the CUDA 13 build)
 #    CPU only: .\scripts\fetch_deps.ps1 -Flavor cpu
+#    CUDA 12:  .\scripts\fetch_deps.ps1 -Flavor gpu_cuda12 -Version 1.26.0
 .\scripts\fetch_deps.ps1
 
 # 2. models (needs Python with `pip install onnx numpy`)
@@ -239,11 +245,22 @@ scripts/build.sh
 .\build-native\faceforge-gui.exe
 ```
 
+`fetch_deps.ps1` takes the SDK from the release zip and falls back to the NuGet
+packages (`Microsoft.ML.OnnxRuntime.Gpu.Windows` for the GPU flavors, and
+`Microsoft.ML.OnnxRuntime` for `cpu`) when that download is unavailable. NuGet
+publishes a single GPU build per release, CUDA 12 up to 1.26 and CUDA 13 from
+1.27 on, which is why a CUDA 12 machine pins the version.
+
 OpenCV is resolved in this order on Windows: `-OpenCVDir <path>` (folder with
-`OpenCVConfig.cmake`), then vcpkg when `VCPKG_ROOT` / `VCPKG_INSTALLATION_ROOT`
-is set (see `vcpkg.json`), then whatever CMake can find. `build.ps1` honors
-the `OpenCV_DIR` environment variable. The ONNX Runtime DLLs are copied next to
-the executables, so the build is runnable from `build-native\`.
+`OpenCVConfig.cmake`), then the `OpenCV_DIR` environment variable, then a
+prebuilt pack in `C:\opencv\build`, then vcpkg when `VCPKG_ROOT` /
+`VCPKG_INSTALLATION_ROOT` is set (see `vcpkg.json`), then whatever CMake can
+find. A prebuilt pack only accepts the compiler families it ships, so
+`build.ps1` points CMake at the generated config under `x64\vc<NN>\lib` when the
+pack's own config rejects the installed MSVC. `build.ps1` builds with the newest
+Visual Studio it finds, through `vcvars64.bat` and Ninja when CMake has no
+generator for it. The ONNX Runtime DLLs are copied next to the executables, so
+the build is runnable from `build-native\`.
 
 Run the app from the repository root: the default target
 (`assets/target_t1.jpg`), the default identity (`assets/source_lena.jpg`) and
@@ -735,6 +752,13 @@ between stages and lowers the peak to **3516 MiB**, at the cost of reloading
 them (the warm run grows from ~2.2 s to ~4.5 s). Real-ESRGAN x4 uses more VRAM
 than GFPGAN and is much slower, so GFPGAN is the better fit for 4 GB.
 
+Even with the sessions kept loaded, a single call can run into the card's
+limit on an unusually large frame. Instead of failing the job, a model call
+that cannot allocate releases every cached session, retries once against the
+fresh (smaller) arena and lets the next stage reload what it needs; the status
+bar then reads *Ready · released models to free memory*. It is the same
+release as *Unload models between runs*, applied only when it is needed.
+
 The CUDA provider is configured with:
 
 - no explicit `gpu_mem_limit` by default, so ONNX Runtime grows the arena as
@@ -800,8 +824,9 @@ models with commercially licensed ones. CodeFormer is not used here.
   whatever the desktop uses (see the report). Enable *Unload models between
   runs* or `FACEFORGE_SEQUENTIAL=1`, switch the enhancer to `None`, close other
   GPU apps, or run `ffbench` with the CPU provider to confirm the models are
-  fine. A CUDA allocation failure is surfaced as a pipeline error; the app
-  itself keeps running.
+  fine. A CUDA allocation failure inside a model call first tries to recover
+  on its own (see *Memory behaviour*); if it still fails the error is surfaced
+  as a pipeline error and the app itself keeps running.
 - **`No face found`** — SCRFD needs a reasonably large face. Lower
   `--det-size` only makes it slower; instead crop the image or use a better
   photo.

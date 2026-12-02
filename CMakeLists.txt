@@ -63,13 +63,26 @@ add_library(faceforge SHARED
     core/src/engine.cpp
     core/src/models.cpp
     core/src/ort_session.cpp
+    core/src/simd_avx2.cpp
     core/src/video.cpp
 )
 
-# The SIMD kernels in align.cpp state every float operation explicitly; stop the
-# compiler from contracting \`a * b + c\` into FMA (an explicit _mm256_fmadd_ps is
-# unaffected) so a kernel stays bit-identical to its scalar fallback, including
-# in FF_NATIVE_BUILD builds that enable FMA for every translation unit.
+# The AVX2/FMA kernels live in simd_avx2.cpp because MSVC has no per-function
+# target attribute: the ISA is enabled for that file only and every entry point
+# is called behind ff::simd::available(), so packaged binaries stay portable and
+# GCC/Clang compile the same source instead of an attribute-tagged copy.
+if(MSVC)
+    set_source_files_properties(core/src/simd_avx2.cpp PROPERTIES
+        COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(core/src/simd_avx2.cpp PROPERTIES
+        COMPILE_OPTIONS "-mavx2;-mfma;-ffp-contract=off")
+endif()
+
+# Every float operation in the kernels is explicit; stop the compiler from
+# contracting a * b + c into FMA (an explicit _mm256_fmadd_ps is unaffected) so
+# the scalar fallbacks in align.cpp stay bit-identical to the vector paths,
+# including in FF_NATIVE_BUILD builds that enable FMA for every translation unit.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(core/src/align.cpp PROPERTIES
         COMPILE_OPTIONS "-ffp-contract=off")
@@ -161,18 +174,37 @@ endif()
 # On Windows the ONNX Runtime and provider DLLs must sit next to the binaries.
 if(WIN32)
     file(GLOB FF_ORT_DLLS "${FF_ORT_ROOT}/lib/*.dll")
+    # opencv_world loads its video backends from separate plugin DLLs
+    # (opencv_videoio_ffmpeg*.dll / opencv_videoio_msmf*.dll) at runtime, from
+    # OpenCV's bin directory next to the world DLL. Without them
+    # cv::VideoCapture cannot open any file, so video is dead on Windows. The
+    # bin directory is a sibling of the lib directory holding OpenCVConfig
+    # (or, for a top-level pack config, under build/x64/vcNN).
+    set(FF_OCV_IO_DLLS "")
+    foreach(_cand "${OpenCV_DIR}/../bin" "${OpenCV_DIR}/build/x64/vc16/bin"
+                  "${OpenCV_DIR}/build/x64/vc17/bin")
+        get_filename_component(_abs "${_cand}" ABSOLUTE)
+        file(GLOB _hits "${_abs}/opencv_videoio_*.dll")
+        # Skip the debug plugins (opencv_videoio_*d.dll): they want the debug CRT
+        # and are never loaded by a release build.
+        list(FILTER _hits EXCLUDE REGEX "[0-9]d\\.dll$")
+        if(_hits)
+            set(FF_OCV_IO_DLLS ${_hits})
+            break()
+        endif()
+    endforeach()
+    if(NOT FF_OCV_IO_DLLS)
+        message(WARNING "opencv_videoio_* plugins not found for OpenCV_DIR="
+                        "${OpenCV_DIR}; video decoding will fail at runtime")
+    endif()
     foreach(_target faceforge ffbench ffblend ffvideo ffblob ffplanes ffpaste)
         # OpenCV ships as a normal imported target, so this copies its runtime
-        # DLL next to the executable as well ($<TARGET_RUNTIME_DLLS> needs 3.21).
+        # DLL next to the executable as well ($<TARGET_RUNTIME_DLLS> needs 3.21);
+        # the videoio plugins and ORT providers join them.
         add_custom_command(TARGET ${_target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_RUNTIME_DLLS:${_target}>
+                    $<TARGET_RUNTIME_DLLS:${_target}> ${FF_ORT_DLLS} ${FF_OCV_IO_DLLS}
                     "$<TARGET_FILE_DIR:${_target}>"
-            COMMAND_EXPAND_LISTS
-            VERBATIM)
-        add_custom_command(TARGET ${_target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${FF_ORT_DLLS} "$<TARGET_FILE_DIR:${_target}>"
             COMMAND_EXPAND_LISTS
             VERBATIM)
     endforeach()
@@ -181,5 +213,5 @@ endif()
 install(TARGETS faceforge ffbench ffblend ffvideo ffblob ffplanes ffpaste
         RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
 if(WIN32)
-    install(FILES ${FF_ORT_DLLS} DESTINATION bin)
+    install(FILES ${FF_ORT_DLLS} ${FF_OCV_IO_DLLS} DESTINATION bin)
 endif()

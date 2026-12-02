@@ -514,46 +514,134 @@ namespace {
 
 #if defined(_WIN32)
 std::string win_filter(const char* filter) {
-    // Comdlg32 wants "Label\0pattern\0...\0\0"; derive a single Images group
-    // from the space-separated globs.
-    std::string globs = filter && *filter ? filter : "*.*";
+    // Comdlg32 wants "Label\0pattern\0...\0\0", with the patterns of a group
+    // separated by semicolons; the callers pass space-separated globs. Every
+    // filter keeps an All files entry, so a wrong glob can never hide the file
+    // the user is after.
+    if (!filter || !*filter) {
+        std::string out = "All files (*.*)";
+        out.push_back('\0');
+        out += "*.*";
+        out.push_back('\0');
+        out.push_back('\0');
+        return out;
+    }
+
+    std::string globs = filter;
+    std::string label = "Images (" + globs + ")";
     for (char& c : globs) {
         if (c == ' ') c = ';';
     }
-    std::string out = "Images (";
-    std::string pretty;
-    for (char c : globs) pretty.push_back(c == ';' ? ' ' : c);
-    out += pretty;
-    out += ")\0";
+
+    std::string out = label;
+    out.push_back('\0');
     out += globs;
     out.push_back('\0');
-    out += "All files (*.*)\0*.*\0";
+    out += "All files (*.*)";
     out.push_back('\0');
+    out += "*.*";
+    out.push_back('\0');
+    out.push_back('\0');
+    return out;
+}
+
+// The UI speaks UTF-8, but comdlg32 is a UTF-16 API. Using GetOpenFileNameA
+// would round-trip the path through the active ANSI code page and corrupt any
+// name outside it (an accented folder on a 1252 system came back as '?'), so
+// convert on both sides of the call instead.
+std::wstring utf8_to_wide(const char* s) {
+    if (!s || !*s) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (n <= 1) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), n);
+    out.resize(static_cast<size_t>(n - 1));  // drop the terminator
+    return out;
+}
+
+std::string wide_to_utf8(const wchar_t* s) {
+    if (!s || !*s) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+    out.resize(static_cast<size_t>(n - 1));  // drop the terminator
+    return out;
+}
+
+// Same as utf8_to_wide but keeps the embedded NUL separators of a comdlg32
+// filter ("Label\0pattern\0...\0\0"), converting exactly size() bytes.
+std::wstring filter_to_wide(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                      static_cast<int>(utf8.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                        out.data(), n);
     return out;
 }
 
 std::string win_dialog(bool save, const char* title, const char* filter,
                        const char* initial_path, const char* default_name) {
-    char file[MAX_PATH] = {0};
-    if (initial_path && *initial_path) {
-        std::snprintf(file, sizeof(file), "%s", initial_path);
-    } else if (save && default_name && *default_name) {
-        std::snprintf(file, sizeof(file), "%s", default_name);
+    // comdlg32 takes a file name in lpstrFile and the folder in lpstrInitialDir.
+    // The callers hand over a folder (with a trailing separator) for the open
+    // dialogs and a full path for the save ones, so split it here: passing a
+    // folder as the file name is what left the file list empty.
+    std::string start = initial_path && *initial_path ? initial_path : "";
+    std::string dir;
+    std::string name = save && default_name ? default_name : "";
+    const bool is_dir = !start.empty() && (start.back() == '/' || start.back() == '\\');
+    if (is_dir) {
+        while (!start.empty() && (start.back() == '/' || start.back() == '\\')) start.pop_back();
+        dir = start;
+    } else if (!start.empty()) {
+        const size_t slash = start.find_last_of("/\\");
+        if (slash == std::string::npos) {
+            name = start;
+        } else {
+            dir = start.substr(0, slash);
+            name = start.substr(slash + 1);
+        }
     }
-    const std::string filt = win_filter(filter);
 
-    OPENFILENAMEA ofn;
+    // Extension typed in by the user when the name has none (e.g. "output.png"
+    // in the save choosers).
+    std::string ext;
+    if (save) {
+        const size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos && dot + 1 < name.size()) ext = name.substr(dot + 1);
+    }
+
+    const std::wstring wfilt = filter_to_wide(win_filter(filter));
+    const std::wstring wtitle = utf8_to_wide(title);
+    const std::wstring wdir = utf8_to_wide(dir.c_str());
+    const std::wstring wext = utf8_to_wide(ext.c_str());
+
+    std::vector<wchar_t> file(MAX_PATH, L'\0');
+    if (!name.empty()) {
+        const std::wstring wname = utf8_to_wide(name.c_str());
+        const size_t n = std::min(wname.size(), file.size() - 1);
+        std::copy(wname.begin(), wname.begin() + n, file.begin());
+    }
+
+    OPENFILENAMEW ofn;
     std::memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = filt.c_str();
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = sizeof(file);
-    ofn.lpstrTitle = title;
-    ofn.Flags = OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    ofn.lpstrFilter = wfilt.c_str();
+    ofn.lpstrFile = file.data();
+    ofn.nMaxFile = static_cast<DWORD>(file.size());
+    ofn.lpstrTitle = title ? wtitle.c_str() : nullptr;
+    ofn.lpstrInitialDir = dir.empty() ? nullptr : wdir.c_str();
+    ofn.lpstrDefExt = ext.empty() ? nullptr : wext.c_str();
+    // OFN_EXPLORER is the modern dialog and the one that understands a folder in
+    // lpstrInitialDir; without it comdlg32 reads lpstrFile as a name template.
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR |
+                (save ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST) : OFN_FILEMUSTEXIST);
 
-    const BOOL ok = save ? GetSaveFileNameA(&ofn) : GetOpenFileNameA(&ofn);
-    return ok ? std::string(file) : std::string();
+    const BOOL ok = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+    return ok ? wide_to_utf8(file.data()) : std::string();
 }
 #else
 std::string shq(const char* s) {

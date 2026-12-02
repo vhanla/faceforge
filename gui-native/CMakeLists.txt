@@ -171,6 +171,28 @@ add_executable(faceforge-gui
 target_include_directories(faceforge-gui PRIVATE "${FACEFORGE_ROOT}/core/include")
 target_link_libraries(faceforge-gui PRIVATE faceforge-ui "${FACEFORGE_LIB}")
 
+# Windows: no console window on launch, plus an embedded icon and the
+# application manifest (Windows 10/11 support). Only this target needs the
+# resource compiler, so RC is enabled on demand.
+if(WIN32)
+    enable_language(RC)
+    set_target_properties(faceforge-gui PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        # The GUI subsystem expects WinMain; keep main() as the entry point so
+        # the headless flags (--screenshot, --help) still print to the console
+        # the app was started from.
+        target_link_options(faceforge-gui PRIVATE "/ENTRY:mainCRTStartup")
+    endif()
+    # The .rc carries the icon; CMake embeds the .manifest source itself
+    # (adding the manifest to the .rc as well is a duplicate resource).
+    target_sources(faceforge-gui PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/faceforge.rc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/faceforge.manifest")
+    target_include_directories(faceforge-gui PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/app"
+        "${FACEFORGE_ROOT}/packaging/icons")
+endif()
+
 # Resolve the core and ONNX Runtime from the build tree.
 set(_ff_rpath "${FACEFORGE_ROOT}/build;${FACEFORGE_ROOT}/third_party/onnxruntime/lib")
 set_target_properties(faceforge-gui PROPERTIES

@@ -1,6 +1,7 @@
 #include "internal.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -42,11 +43,56 @@ std::vector<Candidate> nms(std::vector<Candidate> in, float thresh) {
     return keep;
 }
 
-Ort::Value tensor(ModelSession* s, std::vector<float>& data,
+Ort::Value tensor(Engine& e, std::vector<float>& data,
                   std::initializer_list<int64_t> shape) {
     std::vector<int64_t> dims(shape);
-    return Ort::Value::CreateTensor<float>(s->mem_info(), data.data(), data.size(),
+    return Ort::Value::CreateTensor<float>(e.cpu_mem, data.data(), data.size(),
                                            dims.data(), dims.size());
+}
+
+// True when an ONNX Runtime failure looks like an allocation problem: a CUDA
+// arena that cannot grow on a small card, or plain host OOM. Both are
+// recoverable by dropping the cached sessions so the arenas are rebuilt with
+// the current workload's budget.
+bool is_alloc_failure(const char* what) {
+    static const char* const keys[] = {"out of memory", "allocate", "allocation",
+                                       "insufficient memory", "memory limit"};
+    std::string msg(what ? what : "");
+    for (char& c : msg) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* k : keys) {
+        if (msg.find(k) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// Runs one model call. A failed allocation releases every cached session and
+// retries the call once with fresh (empty) arenas: that is what toggling
+// Unload models between runs does by hand, applied only when it is needed. The
+// engine records the release so the caller can report it, and `s` is refreshed
+// in place so a caller reusing its session across a loop stays valid.
+int run_model(Engine& e, const char* key, const char* file, ModelSession*& s,
+              std::vector<Ort::Value>& in, std::vector<Ort::Value>& outs,
+              const std::string& label) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!s) {
+            s = e.session(key, file);
+            if (!s) return FF_ERR_MODEL;
+        }
+        try {
+            outs = s->run(in);
+            return FF_OK;
+        } catch (const std::exception& ex) {
+            if (attempt == 0 && is_alloc_failure(ex.what())) {
+                e.unload_all();
+                e.auto_released = true;
+                s = nullptr;
+                continue;
+            }
+            e.set_error(label + " run failed: " + ex.what());
+            return FF_ERR_RUNTIME;
+        }
+    }
+    return FF_ERR_RUNTIME;
 }
 
 const float kFfhq512[10] = {0.37691676f, 0.46864664f, 0.62285697f, 0.46912813f,
@@ -239,14 +285,10 @@ int detect_faces(Engine& e, const cv::Mat& bgr, std::vector<ff_face>& faces) {
     // costs ~0.3 ms just to allocate and zero before the conversion runs.
     to_blob(det_img, 127.5f, 128.0f, e.blob);
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, e.blob, {1, 3, det_h, det_w}));
+    in.push_back(tensor(e, e.blob, {1, 3, det_h, det_w}));
     std::vector<Ort::Value> outs;
-    try {
-        outs = s->run(in);
-    } catch (const std::exception& ex) {
-        e.set_error(std::string("SCRFD run failed: ") + ex.what());
-        return FF_ERR_RUNTIME;
-    }
+    const int rc = run_model(e, "det", "det_10g.onnx", s, in, outs, "SCRFD");
+    if (rc != FF_OK) return rc;
 
     const int strides[3] = {8, 16, 32};
     const int num_anchors = 2;
@@ -333,14 +375,10 @@ int embed_face(Engine& e, const cv::Mat& bgr, const ff_face& face, float* out512
     to_blob(aligned, 127.5f, 127.5f, e.blob);
 
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, e.blob, {1, 3, 112, 112}));
+    in.push_back(tensor(e, e.blob, {1, 3, 112, 112}));
     std::vector<Ort::Value> outs;
-    try {
-        outs = s->run(in);
-    } catch (const std::exception& ex) {
-        e.set_error(std::string("ArcFace run failed: ") + ex.what());
-        return FF_ERR_RUNTIME;
-    }
+    const int rc = run_model(e, "arc", "w600k_r50.onnx", s, in, outs, "ArcFace");
+    if (rc != FF_OK) return rc;
     const float* p = outs[0].GetTensorData<float>();
     const size_t count = outs[0].GetTensorTypeAndShapeInfo().GetElementCount();
     if (count < 512) {
@@ -394,15 +432,12 @@ int swap_patch(Engine& e, const cv::Mat& bgr, const ff_face& face,
     l2_normalize(latent.data(), 512);
 
     std::vector<Ort::Value> in;
-    in.push_back(tensor(s, e.blob, {1, 3, 128, 128}));
-    in.push_back(tensor(s, latent, {1, 512}));
+    in.push_back(tensor(e, e.blob, {1, 3, 128, 128}));
+    in.push_back(tensor(e, latent, {1, 512}));
     std::vector<Ort::Value> outs;
-    try {
-        outs = s->run(in);
-    } catch (const std::exception& ex) {
-        e.set_error(std::string("inswapper run failed: ") + ex.what());
-        return FF_ERR_RUNTIME;
-    }
+    const int rc =
+        run_model(e, "swap", "inswapper_128.onnx", s, in, outs, "inswapper");
+    if (rc != FF_OK) return rc;
 
     const float* p = outs[0].GetTensorData<float>();
     fake_bgr.create(128, 128, CV_8UC3);
@@ -449,18 +484,16 @@ int enhance_gfpgan(Engine& e, const cv::Mat& bgr, const std::vector<ff_face>& fa
 
         to_blob(crop, 127.5f, 127.5f, e.blob);
         std::vector<Ort::Value> in;
-        in.push_back(tensor(s, e.blob, {1, 3, 512, 512}));
+        in.push_back(tensor(e, e.blob, {1, 3, 512, 512}));
         std::vector<Ort::Value> outs;
-        try {
-            outs = s->run(in);
-        } catch (const std::exception& ex) {
+        const int rc = run_model(e, "gfpgan", "gfpgan_1.4.onnx", s, in, outs,
+                                 "GFPGAN (face " + std::to_string(fi) + ")");
+        if (rc != FF_OK) {
             // Split fallback: GFPGAN already works one 512x512 face crop at a
             // time, so a failure on a single face must not abort the whole
             // frame. Keep the swapped pixels for this face and enhance the
             // rest; only give up when there was a single face to begin with.
-            e.set_error(std::string("GFPGAN run failed on face ") +
-                        std::to_string(fi) + ": " + ex.what());
-            if (faces.size() == 1) return FF_ERR_RUNTIME;
+            if (faces.size() == 1) return rc;
             continue;
         }
         const float* p = outs[0].GetTensorData<float>();
@@ -687,14 +720,11 @@ int upscale_esrgan(Engine& e, const cv::Mat& bgr, int scale, cv::Mat& out,
 
             to_blob(canvas, 0.0f, 255.0f, e.blob);
             std::vector<Ort::Value> in;
-            in.push_back(tensor(s, e.blob, {1, 3, tile, tile}));
+            in.push_back(tensor(e, e.blob, {1, 3, tile, tile}));
             std::vector<Ort::Value> outs;
-            try {
-                outs = s->run(in);
-            } catch (const std::exception& ex) {
-                e.set_error(std::string("Real-ESRGAN run failed: ") + ex.what());
-                return FF_ERR_RUNTIME;
-            }
+            const int rc = run_model(e, key.c_str(), file.c_str(), s, in, outs,
+                                     "Real-ESRGAN");
+            if (rc != FF_OK) return rc;
             const float* p = outs[0].GetTensorData<float>();
             const int side = tile * scale;
             cv::Mat tile_bgr(side, side, CV_8UC3);

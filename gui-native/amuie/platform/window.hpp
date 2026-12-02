@@ -115,9 +115,11 @@ double time_seconds();
 const char* platform_name();
 
 // Native file choosers. `filter` is a space-separated list of globs
-// ("*.png *.jpg"); an empty filter allows anything. Return an empty string when
-// cancelled or when no dialog backend is available (e.g. no zenity/kdialog).
-// On Linux these block the UI thread while the external dialog runs.
+// ("*.png *.jpg"); an empty filter allows anything. `initial_path` is a folder
+// (trailing separator) for open, or a full path for save. Return an empty string
+// when cancelled or when no dialog backend is available (e.g. no zenity/kdialog).
+// On Windows the globs become the Images group and an All files entry is always
+// offered; on Linux these block the UI thread while the external dialog runs.
 std::string open_file_dialog(const char* title, const char* filter,
                              const char* initial_path);
 std::string save_file_dialog(const char* title, const char* filter,

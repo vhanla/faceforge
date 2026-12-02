@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "simd.hpp"
 #include <opencv2/imgcodecs.hpp>
 
 #ifdef _WIN32
@@ -15,12 +16,6 @@
 #include <unistd.h>
 #endif
 
-#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
-#define FF_X86 1
-#include <immintrin.h>
-#else
-#define FF_X86 0
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -125,15 +120,6 @@ namespace {
 // vector paths are limited to functions where the scalar version is a proven
 // bottleneck (see docs/optimization.md) and produce bit-identical bytes.
 
-bool have_avx2_fma() {
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
-    static const bool ok = __builtin_cpu_supports("avx2") &&
-                           __builtin_cpu_supports("fma");
-    return ok;
-#else
-    return false;
-#endif
-}
 
 void blend_mask_same_size_scalar(uint8_t* dst, const uint8_t* src,
                                  const uint8_t* mask, int width, int height) {
@@ -176,130 +162,6 @@ void blend_row_out_scalar(uint8_t* dst, const uint8_t* base, const uint8_t* orig
     }
 }
 
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
-__attribute__((target("avx2,fma"), always_inline)) inline __m256
-load8_u8_as_f32(const uint8_t* p) {
-    return _mm256_cvtepi32_ps(
-        _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
-}
-
-__attribute__((target("avx2,fma"), always_inline)) inline void
-store8_f32_as_u8(uint8_t* p, __m256 v) {
-    const __m256i iv = _mm256_cvttps_epi32(_mm256_add_ps(v, _mm256_set1_ps(0.5f)));
-    const __m128i lo = _mm256_castsi256_si128(iv);
-    const __m128i hi = _mm256_extracti128_si256(iv, 1);
-    const __m128i p16 = _mm_packus_epi32(lo, hi);
-    const __m128i p8 = _mm_packus_epi16(p16, p16);
-    _mm_storel_epi64(reinterpret_cast<__m128i*>(p), p8);
-}
-
-// Same-size 8-bit mask blend over interleaved BGR. Eight pixels per iteration:
-// the mask bytes become eight alpha floats, then three permutes expand them to
-// the 24 interleaved channels (RGB of each pixel repeats its alpha).
-__attribute__((target("avx2,fma")))
-void blend_mask_same_size_avx2(uint8_t* dst, const uint8_t* src,
-                               const uint8_t* mask, int width, int height) {
-    const __m256 inv255 = _mm256_set1_ps(1.0f / 255.0f);
-    const __m256 one = _mm256_set1_ps(1.0f);
-    const __m256i idx0 = _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2);
-    const __m256i idx1 = _mm256_setr_epi32(2, 3, 3, 3, 4, 4, 4, 5);
-    const __m256i idx2 = _mm256_setr_epi32(5, 5, 6, 6, 6, 7, 7, 7);
-
-    for (int y = 0; y < height; ++y) {
-        const size_t row = static_cast<size_t>(y) * width;
-        uint8_t* drow = dst + row * 3;
-        const uint8_t* srow = src + row * 3;
-        const uint8_t* mrow = mask + row;
-        int x = 0;
-        for (; x + 8 <= width; x += 8) {
-            const __m128i mb =
-                _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mrow + x));
-            if (_mm_testz_si128(mb, mb)) continue;  // untouched area: keep dst
-            const __m256 af = _mm256_mul_ps(
-                _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(mb)), inv255);
-            uint8_t* d = drow + static_cast<size_t>(x) * 3;
-            const uint8_t* s = srow + static_cast<size_t>(x) * 3;
-
-            const __m256 a0 = _mm256_permutevar8x32_ps(af, idx0);
-            const __m256 a1 = _mm256_permutevar8x32_ps(af, idx1);
-            const __m256 a2 = _mm256_permutevar8x32_ps(af, idx2);
-
-            const __m256 o0 = _mm256_fmadd_ps(load8_u8_as_f32(s + 0), a0,
-                                              _mm256_mul_ps(load8_u8_as_f32(d + 0),
-                                                           _mm256_sub_ps(one, a0)));
-            const __m256 o1 = _mm256_fmadd_ps(load8_u8_as_f32(s + 8), a1,
-                                              _mm256_mul_ps(load8_u8_as_f32(d + 8),
-                                                           _mm256_sub_ps(one, a1)));
-            const __m256 o2 = _mm256_fmadd_ps(load8_u8_as_f32(s + 16), a2,
-                                              _mm256_mul_ps(load8_u8_as_f32(d + 16),
-                                                           _mm256_sub_ps(one, a2)));
-            store8_f32_as_u8(d + 0, o0);
-            store8_f32_as_u8(d + 8, o1);
-            store8_f32_as_u8(d + 16, o2);
-        }
-        for (; x < width; ++x) {
-            const float a = static_cast<float>(mrow[x]) * (1.0f / 255.0f);
-            if (a <= 0.0001f) continue;
-            const float ia = 1.0f - a;
-            uint8_t* d = drow + static_cast<size_t>(x) * 3;
-            const uint8_t* s = srow + static_cast<size_t>(x) * 3;
-            for (int c = 0; c < 3; ++c) {
-                d[c] = static_cast<uint8_t>(
-                    static_cast<float>(d[c]) * ia + static_cast<float>(s[c]) * a + 0.5f);
-            }
-        }
-    }
-}
-
-// Out-of-place AVX2 counterpart of blend_row_out_scalar: eight pixels per
-// iteration, three permutes expand the eight alphas to the 24 interleaved
-// channels. Reads base instead of dst, so it can write a separate buffer.
-__attribute__((target("avx2,fma")))
-void blend_row_out_avx2(uint8_t* dst, const uint8_t* base, const uint8_t* orig,
-                        const uint8_t* mask, int w) {
-    const __m256 inv255 = _mm256_set1_ps(1.0f / 255.0f);
-    const __m256 one = _mm256_set1_ps(1.0f);
-    const __m256i idx0 = _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2);
-    const __m256i idx1 = _mm256_setr_epi32(2, 3, 3, 3, 4, 4, 4, 5);
-    const __m256i idx2 = _mm256_setr_epi32(5, 5, 6, 6, 6, 7, 7, 7);
-    int x = 0;
-    for (; x + 8 <= w; x += 8) {
-        const __m128i mb =
-            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mask + x));
-        const __m256 af = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(mb)), inv255);
-        uint8_t* d = dst + static_cast<size_t>(x) * 3;
-        const uint8_t* b = base + static_cast<size_t>(x) * 3;
-        const uint8_t* s = orig + static_cast<size_t>(x) * 3;
-        const __m256 a0 = _mm256_permutevar8x32_ps(af, idx0);
-        const __m256 a1 = _mm256_permutevar8x32_ps(af, idx1);
-        const __m256 a2 = _mm256_permutevar8x32_ps(af, idx2);
-        const __m256 o0 = _mm256_fmadd_ps(load8_u8_as_f32(s + 0), a0,
-                                          _mm256_mul_ps(load8_u8_as_f32(b + 0),
-                                                        _mm256_sub_ps(one, a0)));
-        const __m256 o1 = _mm256_fmadd_ps(load8_u8_as_f32(s + 8), a1,
-                                          _mm256_mul_ps(load8_u8_as_f32(b + 8),
-                                                        _mm256_sub_ps(one, a1)));
-        const __m256 o2 = _mm256_fmadd_ps(load8_u8_as_f32(s + 16), a2,
-                                          _mm256_mul_ps(load8_u8_as_f32(b + 16),
-                                                        _mm256_sub_ps(one, a2)));
-        store8_f32_as_u8(d + 0, o0);
-        store8_f32_as_u8(d + 8, o1);
-        store8_f32_as_u8(d + 16, o2);
-    }
-    for (; x < w; ++x) {
-        const float a = static_cast<float>(mask[x]) * (1.0f / 255.0f);
-        const float ia = 1.0f - a;
-        uint8_t* d = dst + static_cast<size_t>(x) * 3;
-        const uint8_t* b = base + static_cast<size_t>(x) * 3;
-        const uint8_t* s = orig + static_cast<size_t>(x) * 3;
-        for (int c = 0; c < 3; ++c) {
-            d[c] = static_cast<uint8_t>(
-                static_cast<float>(b[c]) * ia + static_cast<float>(s[c]) * a + 0.5f);
-        }
-    }
-}
-#endif  // FF_X86 && GCC/Clang
 
 // --- Retouch blend resampler ----------------------------------------------
 // Byte-exact reimplementation of cv::resize(..., INTER_LINEAR) for a single
@@ -363,9 +225,7 @@ void blend_mask_rect_impl(uint8_t* dst, const uint8_t* base, const uint8_t* orig
                           int width, int height, const uint8_t* mask, int mask_w,
                           int mask_h, int x, int y, int w, int h) {
     const bool same = (mask_w == width && mask_h == height);
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
-    const bool simd = have_avx2_fma();
-#endif
+    const bool simd = ff::simd::available();
     const double invx = same ? 0.0 : static_cast<double>(mask_w) / width;
     const double invy = same ? 0.0 : static_cast<double>(mask_h) / height;
     std::vector<MaskCol> cols;
@@ -398,11 +258,11 @@ void blend_mask_rect_impl(uint8_t* dst, const uint8_t* base, const uint8_t* orig
         uint8_t* d = dst + off;
         const uint8_t* b = base + off;
         const uint8_t* s = orig + off;
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
-        if (simd) blend_row_out_avx2(d, b, s, mrow, w);
-        else
-#endif
-        blend_row_out_scalar(d, b, s, mrow, w);
+        if (simd) {
+            ff::simd::blend_row_out(d, b, s, mrow, w);
+        } else {
+            blend_row_out_scalar(d, b, s, mrow, w);
+        }
     }
 }
 
@@ -527,6 +387,14 @@ int32_t ff_engine_sessions_loaded(const ff_engine* engine) {
     return static_cast<int32_t>(engine->sessions.size());
 }
 
+int32_t ff_engine_take_auto_release(ff_engine* engine) {
+    if (!engine) return 0;
+    std::lock_guard<std::mutex> lock(engine->mu);
+    const int32_t happened = engine->auto_released ? 1 : 0;
+    engine->auto_released = false;
+    return happened;
+}
+
 int32_t ff_engine_set_enhancer(ff_engine* engine, int32_t enhancer) {
     if (!engine) return FF_ERR_INVALID;
     if (enhancer != FF_ENHANCE_NONE && enhancer != FF_ENHANCE_GFPGAN &&
@@ -611,19 +479,23 @@ int32_t ff_swap_face(ff_engine* engine, const uint8_t* target_bgr, int32_t width
         int rc = swap_patch(*engine, img, *face, source_embedding, patch, matrix);
         if (rc != FF_OK) return rc;
 
-        cv::Mat result;
+        const int out_stride = stride > 0 ? stride : width * 3;
         if (paste) {
-            paste_back(img, patch, matrix, result);
+            // Only the patch rectangle changes, so the result is written
+            // straight into out_bgr: one canvas copy plus the fused blend,
+            // instead of a second full-frame Mat copied row by row.
+            cv::Mat out = wrap_bgr(out_bgr, width, height, out_stride);
+            if (out_bgr != target_bgr) img.copyTo(out);
+            paste_soft(out, patch, matrix, 1.0f);
         } else {
-            result = cv::Mat(height, width, CV_8UC3, cv::Scalar(0, 0, 0));
+            cv::Mat result(height, width, CV_8UC3, cv::Scalar(0, 0, 0));
             const int cw = std::min(width, 128);
             const int ch = std::min(height, 128);
             patch(cv::Rect(0, 0, cw, ch)).copyTo(result(cv::Rect(0, 0, cw, ch)));
-        }
-        const int out_stride = stride > 0 ? stride : width * 3;
-        for (int y = 0; y < height; ++y) {
-            std::memcpy(out_bgr + static_cast<size_t>(y) * out_stride,
-                        result.ptr<uint8_t>(y), static_cast<size_t>(width) * 3);
+            for (int y = 0; y < height; ++y) {
+                std::memcpy(out_bgr + static_cast<size_t>(y) * out_stride,
+                            result.ptr<uint8_t>(y), static_cast<size_t>(width) * 3);
+            }
         }
         engine->stats.swap_ms = ms_since(t0);
         engine->stats.faces_swapped = 1;
@@ -682,13 +554,14 @@ int32_t ff_paste_patch(const uint8_t* canvas_bgr, int32_t width, int32_t height,
         cv::Mat patch_mat(128, 128, CV_8UC3, const_cast<uint8_t*>(patch));
         cv::Mat m(2, 3, CV_64F);
         for (int i = 0; i < 6; ++i) m.at<double>(i / 3, i % 3) = matrix[i];
-        cv::Mat result;
-        paste_back(canvas, patch_mat, m, result);
         const int out_stride = stride > 0 ? stride : width * 3;
-        for (int y = 0; y < height; ++y) {
-            std::memcpy(out_bgr + static_cast<size_t>(y) * out_stride,
-                        result.ptr<uint8_t>(y), static_cast<size_t>(width) * 3);
-        }
+        cv::Mat out = wrap_bgr(out_bgr, width, height, out_stride);
+        // In-place (out_bgr == canvas_bgr) is supported: the feathered blend
+        // only rewrites the patch rectangle, so the canvas needs no copy first.
+        // Callers that ping-pong buffers pass the same pointer and skip a
+        // full-frame copy per patch.
+        if (out_bgr != canvas_bgr) canvas.copyTo(out);
+        paste_soft(out, patch_mat, m, 1.0f);
         return FF_OK;
     } catch (const std::exception&) {
         return FF_ERR_RUNTIME;
@@ -875,11 +748,12 @@ int32_t ff_process(ff_engine* engine, const uint8_t* target_bgr, int32_t target_
         for (size_t i = 0; i < target_faces.size(); ++i) {
             progress(FF_STAGE_SWAP, static_cast<float>(i) / target_faces.size(),
                      "swapping faces");
-            cv::Mat patch, matrix, next;
+            cv::Mat patch, matrix;
             rc = swap_patch(*engine, swapped, target_faces[i], embedding, patch, matrix);
             if (rc != FF_OK) return rc;
-            paste_back(swapped, patch, matrix, next);
-            swapped = next;
+            // The feathered blend only rewrites the patch rectangle, so the
+            // canvas is updated in place: no per-face full-frame copy.
+            paste_soft(swapped, patch, matrix, 1.0f);
             engine->stats.faces_swapped++;
         }
         engine->stats.swap_ms = ms_since(t_swap);
@@ -1128,16 +1002,12 @@ int32_t ff_blend_mask(uint8_t* dst_bgr, const uint8_t* original_bgr,
         return FF_ERR_INVALID;
 
     const bool same_size = (mask_w == width && mask_h == height);
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
-    const bool use_simd = have_avx2_fma();
-#endif
+    const bool use_simd = ff::simd::available();
     if (same_size) {
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
         if (use_simd) {
-            blend_mask_same_size_avx2(dst_bgr, original_bgr, mask, width, height);
+            ff::simd::blend_mask_same_size(dst_bgr, original_bgr, mask, width, height);
             return FF_OK;
         }
-#endif
         blend_mask_same_size_scalar(dst_bgr, original_bgr, mask, width, height);
         return FF_OK;
     }
@@ -1150,12 +1020,9 @@ int32_t ff_blend_mask(uint8_t* dst_bgr, const uint8_t* original_bgr,
         cv::resize(src_mask, scaled, cv::Size(width, height), 0, 0, cv::INTER_LINEAR);
         if (!scaled.empty() && scaled.isContinuous()) {
             const uint8_t* m = scaled.ptr<uint8_t>();
-#if FF_X86 && (defined(__GNUC__) || defined(__clang__))
             if (use_simd) {
-                blend_mask_same_size_avx2(dst_bgr, original_bgr, m, width, height);
-            } else
-#endif
-            {
+                ff::simd::blend_mask_same_size(dst_bgr, original_bgr, m, width, height);
+            } else {
                 blend_mask_same_size_scalar(dst_bgr, original_bgr, m, width, height);
             }
             return FF_OK;

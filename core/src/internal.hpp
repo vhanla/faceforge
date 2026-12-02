@@ -52,13 +52,10 @@ public:
     // Runs with the supplied float tensors, returns outputs as float tensors.
     std::vector<Ort::Value> run(std::vector<Ort::Value>& inputs);
 
-    Ort::MemoryInfo& mem_info() { return mem_info_; }
-
 private:
     std::unique_ptr<Ort::Session> session_;
     std::vector<std::string> input_names_, output_names_;
     std::vector<std::vector<int64_t>> input_shapes_, output_shapes_;
-    Ort::MemoryInfo mem_info_{Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
 };
 
 // ---------------------------------------------------------------------------
@@ -74,6 +71,15 @@ struct Engine {
     std::unique_ptr<Ort::Env> env;
     bool using_cuda = false;
     bool cuda_available = false;
+
+    // Describes the CPU memory every input tensor is created over. It lives on
+    // the engine rather than on a session so the inputs stay valid when a
+    // failed model call releases the sessions to rebuild the GPU arena.
+    Ort::MemoryInfo cpu_mem{Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
+
+    // Set when a model call recovered from an allocation failure by dropping
+    // the cached sessions; ff_engine_take_auto_release() hands it to the caller.
+    bool auto_released = false;
 
     std::mutex mu;
     std::map<std::string, std::unique_ptr<ModelSession>> sessions;

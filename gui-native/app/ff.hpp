@@ -129,6 +129,9 @@ struct Engine {
     void setEnhancer(int enhancer);
     void setRestoreMouth(bool on);
     int sessionsLoaded() const;
+    // True once when the last model call recovered from an allocation failure
+    // by releasing the cached models to free memory.
+    bool takeAutoRelease();
 
     bool detect(const Image& img, ff_face* out, int max_faces, int* out_count) const;
     bool embed(const Image& img, const ff_face& face, float out[512]) const;
