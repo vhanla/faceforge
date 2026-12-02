@@ -502,9 +502,10 @@ build as the baseline and select kernels at runtime.
   P-cores or let ORT 1.31+ thread-affinity options handle it; verify that the
   UI thread is not scheduled on an E-core.
 - **Newer ONNX Runtime execution providers**: XNNPACK, ACL/ArmNN, OpenVINO,
-  DirectML, QNN, WebGPU. This build ships ORT 1.31 with CUDA; the provider
-  selection already goes through `ff_options`, so adding one is a localized
-  change in `core/src/ort_session.cpp`.
+  DirectML, QNN, WebGPU. The shipped ORT is the stock 1.31.1 `gpu_cuda13` build
+  (this dev machine pins 1.26.0 `gpu_cuda12` to match its CUDA 12 runtime), but
+  the provider selection already goes through `ff_options`, so adding one is a
+  localized change in `core/src/ort_session.cpp` for any version.
 - **GPU side**: see "GPU inference is the floor" above. CUDA graphs, TensorRT
   EP, FP16 IO and arena reuse are the next levers, but the measured provider
   options give nothing on the 4 GB Turing card, so they wait for newer hardware.
