@@ -48,13 +48,17 @@ APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/lib" \
          "$APPDIR/usr/share/applications" \
-         "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+         "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+         "$APPDIR/usr/share/metainfo"
 
 install -m 0755 "$ROOT/build-native/faceforge-gui" "$APPDIR/usr/bin/faceforge-gui"
 install -m 0644 "$ROOT/build/libfaceforge.so" "$APPDIR/usr/lib/libfaceforge.so"
 install -m 0644 "$ROOT"/third_party/onnxruntime/lib/libonnxruntime.so* "$APPDIR/usr/lib/"
 install -m 0644 "$ROOT/packaging/icons/faceforge.png" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps/faceforge.png"
+# AppStream metadata; appimagetool warns when it is absent.
+install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.metainfo.xml" \
+  "$APPDIR/usr/share/metainfo/io.github.vhanla.faceforge.metainfo.xml"
 # The AppImage ships its own launch wrapper, so the desktop entry points at
 # the real binary rather than the .deb launcher.
 sed 's/^Exec=.*/Exec=faceforge-gui/' \

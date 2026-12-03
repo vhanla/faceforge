@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.vhanla.faceforge</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>FaceForge</name>
+  <summary>Native face restoration and face swap</summary>
+  <description>
+    <p>FaceForge swaps and restores faces in photos and video from a native
+    desktop application backed by ONNX Runtime.</p>
+    <ul>
+      <li>Open or paste a target and add one or more identity images to swap
+      any detected face, with per-face identity selection.</li>
+      <li>A persistent face library with groups, subgroups, characters,
+      expressions and tags; faces added from a file, a face or a video scan
+      stay volatile until they are saved.</li>
+      <li>Video projects swap faces across a clip and keep the per-face
+      identity mapping.</li>
+      <li>GFPGAN face restoration and Real-ESRGAN upscaling, accelerated with
+      CUDA when a compatible GPU is present.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">faceforge.desktop</launchable>
+  <url type="homepage">https://github.com/vhanla/faceforge</url>
+  <url type="bugtracker">https://github.com/vhanla/faceforge/issues</url>
+  <developer id="io.github.vhanla">
+    <name>vhanla</name>
+  </developer>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.6.1" date="2026-12-01"/>
+    <release version="0.6.0" date="2026-12-01"/>
+    <release version="0.5.0" date="2026-11-30"/>
+    <release version="0.1.0" date="2026-11-04"/>
+  </releases>
+</component>

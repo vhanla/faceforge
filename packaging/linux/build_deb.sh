@@ -29,6 +29,7 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/lib/faceforge" \
          "$STAGE/usr/share/applications" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps" \
+         "$STAGE/usr/share/metainfo" \
          "$STAGE/usr/share/faceforge/scripts"
 
 install -m 0755 "$ROOT/build-native/faceforge-gui" "$STAGE/usr/bin/faceforge-gui"
@@ -39,6 +40,9 @@ cp -a "$ROOT"/third_party/onnxruntime/lib/libonnxruntime.so* "$STAGE/usr/lib/fac
 install -m 0755 "$ROOT/packaging/linux/faceforge-launcher" "$STAGE/usr/bin/faceforge-launcher"
 install -m 0755 "$ROOT/packaging/linux/faceforge-fetch-models" "$STAGE/usr/bin/faceforge-fetch-models"
 install -m 0644 "$ROOT/packaging/linux/faceforge.desktop" "$STAGE/usr/share/applications/faceforge.desktop"
+# AppStream metadata, so software centers can list the app.
+install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.metainfo.xml" \
+  "$STAGE/usr/share/metainfo/io.github.vhanla.faceforge.metainfo.xml"
 install -m 0644 "$ROOT/packaging/icons/faceforge.png" \
   "$STAGE/usr/share/icons/hicolor/256x256/apps/faceforge.png"
 install -m 0644 "$ROOT/scripts/fetch_models.sh" "$STAGE/usr/share/faceforge/scripts/"
