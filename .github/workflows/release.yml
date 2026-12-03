@@ -82,7 +82,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build dependencies
         run: |
@@ -112,7 +112,7 @@ jobs:
         run: bash packaging/linux/build_deb.sh "$VERSION"
 
       - name: Cache AppImage tools
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .cache/appimage-tools
           key: appimage-tools-${{ runner.os }}-v1
@@ -121,7 +121,7 @@ jobs:
         run: bash packaging/linux/build_appimage.sh "$VERSION"
 
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linux-packages
           path: dist/*
@@ -135,7 +135,7 @@ jobs:
       OpenCV_DIR: C:\opencv\build
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: OpenCV 4.14 (prebuilt)
         shell: pwsh
@@ -175,7 +175,7 @@ jobs:
             -Iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: windows-packages
           path: dist/*
@@ -189,12 +189,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Download packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
