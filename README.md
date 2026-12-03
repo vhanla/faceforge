@@ -262,6 +262,16 @@ Visual Studio it finds, through `vcvars64.bat` and Ninja when CMake has no
 generator for it. The ONNX Runtime DLLs are copied next to the executables, so
 the build is runnable from `build-native\`.
 
+**Local and CI builds.** Both use the same `scripts/build.ps1`; only the
+parameters change. A local build takes the GPU ONNX Runtime flavor from
+`fetch_deps.ps1` (CUDA 13 by default, or `-Flavor gpu_cuda12 -Version 1.26.0`
+on a CUDA 12 machine) and the OpenCV already on the machine. CI passes
+`-Flavor cpu` to `fetch_deps.ps1` and `-OpenCVDir C:\opencv\build` to the
+build script, because the runners have no GPU and the packages must start on
+any machine; `-Version` stamps the release name into About. The result
+differs only in the ONNX Runtime flavor: a packaged CPU build still runs on a
+machine with CUDA, and the AVX2 kernels are selected at runtime on both.
+
 Run the app from the repository root: the default target
 (`assets/target_t1.jpg`), the default identity (`assets/source_lena.jpg`) and
 the `models` folder are resolved relative to the working directory. When those

@@ -152,13 +152,9 @@ jobs:
         shell: pwsh
         run: .\scripts\fetch_deps.ps1 -Flavor cpu
 
-      - name: Build
+      - name: Build (scripts/build.ps1)
         shell: pwsh
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$env:OpenCV_DIR"
-          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
-          cmake -S gui-native -B build-native -DFACEFORGE_VERSION="$env:VERSION"
-          cmake --build build-native --config Release -j $env:NUMBER_OF_PROCESSORS
+        run: .\scripts\build.ps1 -OpenCVDir "$env:OpenCV_DIR" -Version $env:VERSION
 
       - name: Inno Setup
         shell: pwsh

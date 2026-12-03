@@ -22,6 +22,8 @@
     -Generator forces a specific generator.
 
     The ONNX Runtime SDK must be in third_party\onnxruntime (fetch_deps.ps1).
+    -Version sets the string baked into the GUI's About dialog (CI passes the
+    release version; the default keeps the development string).
 
 .EXAMPLE
     .\scripts\build.ps1
@@ -34,6 +36,7 @@ param(
     [switch]$GuiOnly,
     [string]$OpenCVDir = "",
     [string]$Generator = "",
+    [string]$Version = "0.0.0-dev",
     [int]$Jobs = 0
 )
 
@@ -209,7 +212,7 @@ try {
                 throw "The core is not built. Run .\scripts\build.ps1 -CoreOnly first."
             }
         }
-        $guiConfigure = @("-S", "gui-native", "-B", "build-native")
+        $guiConfigure = @("-S", "gui-native", "-B", "build-native", "-DFACEFORGE_VERSION=$Version")
         if ($Generator) { $guiConfigure += @("-G", $Generator) }
         if ($singleConfig) { $guiConfigure += "-DCMAKE_BUILD_TYPE=Release" }
         Write-Host "==> configuring GUI (native C++/AMUIE)"

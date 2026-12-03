@@ -430,6 +430,24 @@ The scalar plane conversion is several times slower under MSVC than under GCC
 (17.4 ms versus 3.5-3.9 ms on the same CPU), which is the same rounding work
 the AVX2 kernel removes.
 
+Windows-only work that has to stay:
+
+- Every SIMD kernel lives in `core/src/simd_avx2.cpp` and is reached through
+  `simd::available()`. MSVC has no per-function target attribute, so a new
+  `__attribute__((target(...)))` kernel elsewhere would silently fall back to
+  scalar on Windows.
+- The GUI is a `WIN32_EXECUTABLE` (no console on launch) with `faceforge.rc`
+  (icon) and a Windows 10/11 compatibility + Common Controls manifest; that
+  manifest is what makes GLFW request per-monitor v2 DPI.
+- `comdlg32` only has a UTF-16 API, so `amuie/platform/window.cpp` converts the
+  UI's UTF-8 paths with `MultiByteToWideChar` before the file dialogs.
+- The Windows CMake copies the `opencv_videoio_*` backend DLLs next to
+  `opencv_world`; without them no video file opens.
+- A failed CUDA allocation unloads every session and retries the step once
+  (`ff_engine_take_auto_release`), because the models barely fit in 4 GB.
+- Local and CI Windows builds both go through `scripts/build.ps1`; CI only
+  changes `-OpenCVDir`, `-Version` and the ORT flavor from `fetch_deps.ps1`.
+
 ### Loops examined and left alone
 
 - Per-row `memcpy` paths are already handled by the C library.

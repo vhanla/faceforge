@@ -101,19 +101,13 @@ jobs:
         shell: pwsh
         run: .\scripts\fetch_deps.ps1 -Flavor cpu
 
-      - name: Build core
-        shell: pwsh
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$env:OpenCV_DIR"
-          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
-
-      - name: Build GUI
+      # Same script developers run locally; only the ORT flavor and the
+      # OpenCV location differ (see README, "Local and CI builds").
+      - name: Build (scripts/build.ps1)
         shell: pwsh
         env:
           VERSION: 0.0.0-ci
-        run: |
-          cmake -S gui-native -B build-native -DFACEFORGE_VERSION="$env:VERSION"
-          cmake --build build-native --config Release -j $env:NUMBER_OF_PROCESSORS
+        run: .\scripts\build.ps1 -OpenCVDir "$env:OpenCV_DIR" -Version $env:VERSION
 
       - name: Inno Setup
         shell: pwsh
