@@ -57,20 +57,20 @@ install -m 0644 "$ROOT"/third_party/onnxruntime/lib/libonnxruntime.so* "$APPDIR/
 install -m 0644 "$ROOT/packaging/icons/faceforge.png" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps/faceforge.png"
 # AppStream metadata; appimagetool warns when it is absent.
-install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.metainfo.xml" \
-  "$APPDIR/usr/share/metainfo/io.github.vhanla.faceforge.metainfo.xml"
+install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.appdata.xml" \
+  "$APPDIR/usr/share/metainfo/io.github.vhanla.faceforge.appdata.xml"
 # The AppImage ships its own launch wrapper, so the desktop entry points at
 # the real binary rather than the .deb launcher.
 sed 's/^Exec=.*/Exec=faceforge-gui/' \
-  "$ROOT/packaging/linux/faceforge.desktop" \
-  > "$APPDIR/usr/share/applications/faceforge.desktop"
+  "$ROOT/packaging/linux/io.github.vhanla.faceforge.desktop" \
+  > "$APPDIR/usr/share/applications/io.github.vhanla.faceforge.desktop"
 
 export LD_LIBRARY_PATH="$APPDIR/usr/lib:$ROOT/third_party/onnxruntime/lib:${LD_LIBRARY_PATH:-}"
 
 "$TOOLS/linuxdeploy" \
   --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/faceforge-gui" \
-  --desktop-file "$APPDIR/usr/share/applications/faceforge.desktop" \
+  --desktop-file "$APPDIR/usr/share/applications/io.github.vhanla.faceforge.desktop" \
   --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/faceforge.png"
 
 # linuxdeploy leaves AppRun as a symlink to the main executable. Remove it

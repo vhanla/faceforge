@@ -39,10 +39,11 @@ install -m 0644 "$ROOT/build/libfaceforge.so" "$STAGE/usr/lib/faceforge/libfacef
 cp -a "$ROOT"/third_party/onnxruntime/lib/libonnxruntime.so* "$STAGE/usr/lib/faceforge/"
 install -m 0755 "$ROOT/packaging/linux/faceforge-launcher" "$STAGE/usr/bin/faceforge-launcher"
 install -m 0755 "$ROOT/packaging/linux/faceforge-fetch-models" "$STAGE/usr/bin/faceforge-fetch-models"
-install -m 0644 "$ROOT/packaging/linux/faceforge.desktop" "$STAGE/usr/share/applications/faceforge.desktop"
+install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.desktop" \
+  "$STAGE/usr/share/applications/io.github.vhanla.faceforge.desktop"
 # AppStream metadata, so software centers can list the app.
-install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.metainfo.xml" \
-  "$STAGE/usr/share/metainfo/io.github.vhanla.faceforge.metainfo.xml"
+install -m 0644 "$ROOT/packaging/linux/io.github.vhanla.faceforge.appdata.xml" \
+  "$STAGE/usr/share/metainfo/io.github.vhanla.faceforge.appdata.xml"
 install -m 0644 "$ROOT/packaging/icons/faceforge.png" \
   "$STAGE/usr/share/icons/hicolor/256x256/apps/faceforge.png"
 install -m 0644 "$ROOT/scripts/fetch_models.sh" "$STAGE/usr/share/faceforge/scripts/"

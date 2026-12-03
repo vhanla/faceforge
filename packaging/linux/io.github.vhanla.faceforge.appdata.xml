@@ -19,7 +19,7 @@
       CUDA when a compatible GPU is present.</li>
     </ul>
   </description>
-  <launchable type="desktop-id">faceforge.desktop</launchable>
+  <launchable type="desktop-id">io.github.vhanla.faceforge.desktop</launchable>
   <url type="homepage">https://github.com/vhanla/faceforge</url>
   <url type="bugtracker">https://github.com/vhanla/faceforge/issues</url>
   <developer id="io.github.vhanla">
