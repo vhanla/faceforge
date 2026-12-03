@@ -31,6 +31,9 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Fixed
 
+- The Linux and Windows dependency scripts now fetch ONNX Runtime from NuGet
+  when the GitHub release asset is unavailable, which had been failing every
+  CI run.
 - Video analysis no longer rewrites the whole project file on every chunk. The
   JSON grows with the sample list, so the old code was O(n^2) and held the data
   lock while building it, stalling the UI on long clips; it now persists every

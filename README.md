@@ -194,7 +194,9 @@ CPU-only operation needs the `cpu` ONNX Runtime package and no CUDA. On Linux
 set `ORT_FLAVOR=cpu scripts/fetch_deps.sh`; on Windows use
 `.\scripts\fetch_deps.ps1 -Flavor cpu`, and
 `.\scripts\fetch_deps.ps1 -Flavor gpu_cuda12 -Version 1.26.0` for the CUDA 12
-runtime.
+runtime. Both scripts prefer the GitHub release asset and fall back to the
+official NuGet package when that host is unreachable; the fallback only
+serves the flavor NuGet publishes for the requested version.
 
 ### Platform notes
 
