@@ -31,6 +31,9 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Fixed
 
+- The Linux packages now ship AppStream metadata and name the desktop entry
+  and its metadata after the reverse-DNS app id, so software centers can list
+  FaceForge and the AppImage build no longer reports missing metadata.
 - The Linux and Windows dependency scripts now fetch ONNX Runtime from NuGet
   when the GitHub release asset is unavailable, which had been failing every
   CI run.
