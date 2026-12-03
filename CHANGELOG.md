@@ -10,6 +10,14 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ### Added
 
+- Faces added from a file, a detected face or a video scan are now volatile:
+  they stay in the working identity set with an amber badge until saved
+  explicitly from the Faces page *Unsaved* strip, the sidebar chip or *Save
+  all*, which writes the JSON entry and crop. Saving a video project that
+  references volatile faces offers to save them first.
+- The Faces page filters cascade (group, then subgroup, then expression),
+  tags appear as clickable filter chips, and *Group by* renders the grid
+  with group, subgroup, character, expression or first-tag headers.
 - Automatic model release when memory runs out. If a CUDA allocation fails
   mid-job the engine unloads every session and retries the step, and the GUI
   reports "Ready - released models to free memory" so the recovery is visible.

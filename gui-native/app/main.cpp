@@ -612,7 +612,9 @@ int main(int argc, char** argv) {
     // run supplies its own list. Only when it is actually present: a packaged
     // or out-of-tree launch has no assets/ dir and should start clean rather
     // than report a bogus "Cannot load identity image" before any interaction.
-    if (identities.empty()) {
+    // It is skipped once the persistent library has entries: those are the
+    // user's own faces and the sample would just sit there as an unsaved one.
+    if (identities.empty() && app->libraryCount() == 0) {
         const char* kDefaultIdentity = "assets/source_lena.jpg";
         if (FILE* f = std::fopen(kDefaultIdentity, "rb")) {
             std::fclose(f);

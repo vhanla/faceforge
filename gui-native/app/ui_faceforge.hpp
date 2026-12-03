@@ -91,6 +91,20 @@ struct UIState {
     char faces_search[96] = "";       // fuzzy filter text
     int faces_group_filter = -1;      // -1 = all groups, else index into group list
     std::vector<std::string> faces_groups;
+    // Cascading filters: the subgroup list follows the chosen group, the
+    // expressions follow both and the tag chips follow all three.
+    int faces_subgroup_filter = -1;
+    std::vector<std::string> faces_subgroups;
+    int faces_expression_filter = -1;
+    std::vector<std::string> faces_expressions;
+    int faces_tag_filter = -1;
+    std::vector<std::string> faces_tags;
+    // Grid grouping: 0 none, 1 group, 2 subgroup, 3 character, 4 expression,
+    // 5 first tag.
+    int faces_group_by = 0;
+    // Saving a video project that references volatile identities.
+    bool show_project_save_modal = false;
+    bool project_save_then_quit = false;
     // Searchable identity picker. picker_mode: 0 closed, 1 photo face row,
     // 2 video face row, 3 default identity, 4 add from the face library.
     // picker_face is the row index.

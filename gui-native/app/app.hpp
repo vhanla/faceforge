@@ -101,10 +101,24 @@ struct Thumb {
 
 // One selectable identity face: an ArcFace embedding plus a cropped thumbnail
 // and a human-readable label ("lena.jpg #0").
+//
+// Faces added from a file, a detected face or a video scan are volatile: they
+// live in this vector with an empty lib_id and are only written to the
+// persistent library when the user saves them. The metadata fields mirror the
+// library entry so a save is a straight copy.
 struct Identity {
     float embedding[512] = {};
     Thumb thumb;
     std::string label;
+    std::string lib_id;     // "" while volatile; the FaceDb id once saved
+    std::string name;
+    std::string character;
+    std::string group;
+    std::string subgroup;
+    std::string expression;
+    std::string tags;
+    std::string source;
+    bool favorite = false;
 };
 
 // A locked snapshot of the per-face state for the UI.
@@ -119,12 +133,14 @@ struct FacesSnapshot {
 };
 
 // A locked snapshot of the identity library labels (the UI never touches the
-// embeddings or thumbnails directly).
+// embeddings or thumbnails directly). `saved` is false for the volatile faces
+// that still have to be written to the persistent library.
 struct IdentitiesSnapshot {
     int count = 0;
     int default_identity = 0;
     uint32_t gen = 0;
     std::string labels[kMaxIdentities];
+    bool saved[kMaxIdentities]{};
 };
 
 // An identity image decoded and waiting to be scanned by the worker.
@@ -341,6 +357,14 @@ struct App {
     int addIdentityFromLibrary(int libIndex);
     // Ensures the library entry is in the active set and makes it the default.
     void setDefaultFromLibrary(int libIndex);
+    // ---- explicit save of the volatile faces ----
+    // Number of active identities that are not in the persistent library yet.
+    int unsavedIdentityCount() const;
+    // Writes active identity `index` to the library (metadata, crop and
+    // embedding) and binds its id; true when it is saved afterwards.
+    bool saveActiveIdentity(int index);
+    // Saves every volatile active identity. Returns how many were written.
+    int saveAllActiveIdentities();
     // Bumped whenever the library contents (and therefore the thumbnails)
     // change; the UI uses it to re-upload the library textures.
     uint32_t libraryGen() const { return library_gen_; }
@@ -598,17 +622,15 @@ private:
     std::vector<PendingIdentity> pending_identities_;
     std::mutex pending_mu_;
 
-    // Persistent face library and the active-index -> stable-id map. The worker
-    // queues new entries in pending_faces_ (under ident_mu_) and the UI thread
-    // drains them into face_db_ in persistPendingFaces().
+    // Persistent face library and the active-index -> stable-id map. The map
+    // holds an empty string for a volatile identity; saveActiveIdentity()
+    // writes it to face_db_ and fills the id in.
     FaceDb face_db_;
     std::vector<std::string> identity_ids_;
-    std::vector<FaceEntry> pending_faces_;
     uint32_t library_gen_ = 1;
     // Per-face ArcFace embeddings, filled by the worker during detection so the
     // UI can tell whether a detected face is already saved in the library.
     float face_embed[kMaxFaces][512]{};
-    void persistPendingFaces();
 
     // Guards faces/patches/flags against the UI's snapshot/toggles.
     mutable std::mutex mu_;

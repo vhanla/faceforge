@@ -53,13 +53,23 @@ compare the original against the result with a toggleable face overlay.
   face from that face's dropdown — combinations are unlimited (e.g. one face
   from `lena.jpg`, the rest from `messi.jpg`). The working set starts empty
   each session; add faces from a file, a detected face or the **gallery**.
+  Faces added from a file or a detected face stay volatile until they are
+  saved to the library (see below).
 - **Faces page.** A persistent, searchable identity manager, separate from the
   working set: name each face, group it by group/subgroup or character, tag
   expressions, mark favorites and reuse the library across photo and video
-  projects. It is always fully loaded and never auto-fills the photo or video
-  identity rows; send an entry to the working set with *Add to identities* or
-  *Set as default identity*. Stored as a JSON index plus PNG crops under
-  `faces/` next to the settings file (override with `faces_dir`).
+  projects. The sidebar filters cascade (group, then subgroup, then
+  expression) and the tags render as clickable chips; *Group by* can lay the
+  grid out with group, subgroup, character, expression or first-tag headers.
+  Faces added from a file, a detected face or a video scan stay **volatile**:
+  they only live in the working set, show an amber badge and an *Unsaved*
+  strip with per-face and *Save all* buttons, and are written to the library
+  (metadata, embedding and crop) only when saved. The page is always fully
+  loaded and never auto-fills the photo or video identity rows; send an entry
+  to the working set with *Add to identities* or *Set as default identity*.
+  Stored as a JSON index plus PNG crops under `faces/` next to the settings
+  file (override with `faces_dir`). Saving a video project that still uses
+  volatile faces offers to save them first.
 - **Add from gallery.** The identity context menu (photo) and the video identity
   panel offer *Add identity from gallery*: a command-palette style picker over
   the saved library with fuzzy type-ahead search, favorites first and then most

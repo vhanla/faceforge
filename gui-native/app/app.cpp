@@ -1191,7 +1191,11 @@ IdentitiesSnapshot App::identitiesSnapshot() const {
     s.count = n;
     s.default_identity = default_identity;
     s.gen = identity_gen;
-    for (int i = 0; i < n; ++i) s.labels[i] = identities[static_cast<size_t>(i)].label;
+    for (int i = 0; i < n; ++i) {
+        const Identity& id = identities[static_cast<size_t>(i)];
+        s.labels[i] = id.label;
+        s.saved[i] = !id.lib_id.empty();
+    }
     return s;
 }
 
@@ -1255,7 +1259,16 @@ bool App::setLibraryMeta(int index, const FaceEntry& meta) {
         std::lock_guard<std::mutex> lk(ident_mu_);
         for (size_t i = 0; i < identity_ids_.size() && i < identities.size(); ++i) {
             if (identity_ids_[i] == id) {
-                identities[i].label = meta.name.empty() ? id : meta.name;
+                Identity& active = identities[i];
+                active.label = meta.name.empty() ? id : meta.name;
+                active.name = meta.name;
+                active.character = meta.character;
+                active.group = meta.group;
+                active.subgroup = meta.subgroup;
+                active.expression = meta.expression;
+                active.tags = meta.tags;
+                active.source = meta.source;
+                active.favorite = meta.favorite;
             }
         }
     }
@@ -1300,6 +1313,15 @@ int App::addIdentityFromLibrary(int libIndex) {
             id.thumb.dirty = id.thumb.img.valid();
         }
         id.label = e.name.empty() ? e.id : e.name;
+        id.lib_id = e.id;
+        id.name = e.name;
+        id.character = e.character;
+        id.group = e.group;
+        id.subgroup = e.subgroup;
+        id.expression = e.expression;
+        id.tags = e.tags;
+        id.source = e.source;
+        id.favorite = e.favorite;
         identities.push_back(std::move(id));
         identity_ids_.push_back(e.id);
         active = static_cast<int>(identities.size()) - 1;
@@ -1311,6 +1333,74 @@ int App::addIdentityFromLibrary(int libIndex) {
 void App::setDefaultFromLibrary(int libIndex) {
     const int idx = addIdentityFromLibrary(libIndex);
     if (idx >= 0) selectDefaultIdentity(idx);
+}
+
+int App::unsavedIdentityCount() const {
+    std::lock_guard<std::mutex> lk(ident_mu_);
+    int n = 0;
+    for (const Identity& id : identities) {
+        if (id.lib_id.empty()) ++n;
+    }
+    return n;
+}
+
+bool App::saveActiveIdentity(int index) {
+    FaceEntry fe;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (index < 0 || index >= static_cast<int>(identities.size())) return false;
+        const Identity& id = identities[static_cast<size_t>(index)];
+        if (!id.lib_id.empty()) return true;
+        fe.name = id.name.empty() ? id.label : id.name;
+        fe.character = id.character;
+        fe.group = id.group;
+        fe.subgroup = id.subgroup;
+        fe.expression = id.expression;
+        fe.tags = id.tags;
+        fe.source = id.source;
+        fe.favorite = id.favorite;
+        std::memcpy(fe.embedding, id.embedding, sizeof(fe.embedding));
+        if (id.thumb.img.valid()) fe.thumb = id.thumb.img.clone();
+    }
+    const std::string label = fe.name.empty() ? std::string("face") : fe.name;
+    const std::string new_id = face_db_.add(std::move(fe));
+    if (new_id.empty()) {
+        setStatus("Could not save the face to the library", true);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        if (index < static_cast<int>(identities.size()))
+            identities[static_cast<size_t>(index)].lib_id = new_id;
+        if (index < static_cast<int>(identity_ids_.size()))
+            identity_ids_[static_cast<size_t>(index)] = new_id;
+    }
+    library_gen_++;
+    identity_gen++;
+    setStatus("Saved to the library - " + label, false);
+    return true;
+}
+
+int App::saveAllActiveIdentities() {
+    int total = 0;
+    {
+        std::lock_guard<std::mutex> lk(ident_mu_);
+        total = static_cast<int>(identities.size());
+    }
+    int saved = 0;
+    for (int i = 0; i < total; ++i) {
+        bool volatile_face = false;
+        {
+            std::lock_guard<std::mutex> lk(ident_mu_);
+            volatile_face = i < static_cast<int>(identities.size()) &&
+                            identities[static_cast<size_t>(i)].lib_id.empty();
+        }
+        if (volatile_face && saveActiveIdentity(i)) ++saved;
+    }
+    if (saved > 1) {
+        setStatus(std::to_string(saved) + " faces saved to the library", false);
+    }
+    return saved;
 }
 
 bool App::faceInLibrary(int faceIndex, float threshold) const {
@@ -1334,23 +1424,6 @@ bool App::faceInLibrary(int faceIndex, float threshold) const {
         if (dot / (qn * std::sqrt(en)) >= threshold) return true;
     }
     return false;
-}
-
-void App::persistPendingFaces() {
-    std::vector<FaceEntry> batch;
-    {
-        std::lock_guard<std::mutex> lk(ident_mu_);
-        if (pending_faces_.empty()) return;
-        batch.swap(pending_faces_);
-    }
-    for (FaceEntry& fe : batch) {
-        const std::string id = face_db_.add(std::move(fe));
-        // Keep the id list aligned with identities even when the write fails,
-        // so active indices stay valid.
-        std::lock_guard<std::mutex> lk(ident_mu_);
-        identity_ids_.push_back(id);
-    }
-    library_gen_++;
 }
 
 FaceEntry App::faceMeta(int index) const {
@@ -1616,9 +1689,6 @@ bool App::runJob(JobKind kind) {
 }
 
 void App::poll() {
-    // Persist faces the worker queued for the library before any UI interaction
-    // this frame, so indices stay aligned and nothing is lost.
-    persistPendingFaces();
 
     // Auto mode: debounce quality changes and wait for the worker to be free,
     // so a burst of toggles becomes a single job. Confirm mode never gets here
@@ -1761,17 +1831,14 @@ bool App::drainPendingIdentities(bool* added) {
             id.thumb.img = makeThumb(p.img, faces[k].bbox);
             id.thumb.dirty = true;
             id.label = nm;
-            // Persisted library entry (metadata + crop); the UI thread drains it
-            // into face_db_ so file writes stay off the worker.
-            FaceEntry fe;
-            std::memcpy(fe.embedding, emb, sizeof(emb));
-            fe.thumb = makeThumb(p.img, faces[k].bbox);
-            fe.name = nm;
-            fe.source = p.source;
+            id.name = nm;
+            id.source = p.source;
+            // Volatile: it stays in the active set and is only written to the
+            // persistent library when the user saves it explicitly.
             {
                 std::lock_guard<std::mutex> lk(ident_mu_);
                 identities.push_back(std::move(id));
-                pending_faces_.push_back(std::move(fe));
+                identity_ids_.emplace_back();
             }
             *added = true;
         }
