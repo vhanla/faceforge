@@ -8,6 +8,8 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
 ### Added
 
 - Faces added from a file, a detected face or a video scan are now volatile:
@@ -202,5 +204,6 @@ Released versions match the git tags (`vX.Y.Z`).
 - Zig + DVUI desktop UI behind a stable C ABI (`core/include/faceforge.h`).
 - Linux and Windows CPU builds in CI, plus release packaging.
 
-[Unreleased]: https://github.com/vhanla/faceforge/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vhanla/faceforge/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/vhanla/faceforge/releases/tag/v0.7.0
 [0.1.0]: https://github.com/vhanla/faceforge/releases/tag/v0.1.0
