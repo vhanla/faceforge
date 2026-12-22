@@ -623,8 +623,8 @@ is no entry. Model weights are never included — the packages ship
 
 ## Editing video
 
-The `Video` entry in the left icon rail switches to a workspace built specifically
-for face swapping in clips. It shares the identity library and the engine with
+The `Video` entry in the left icon rail switches to a workspace built for face
+swapping and restore-only enhancement of clips. It shares the identity library and the engine with
 the still-image editor but owns its project file, timeline, caches and jobs, so
 switching back to `Photo` leaves that work untouched.
 
@@ -658,7 +658,9 @@ switching back to `Photo` leaves that work untouched.
    them. `Apply` sets the whole sequence, `Forward` propagates it to everything
    after it, `This frame` stores a one-frame exception and `Clear override`
    removes it. Assignments are stored as frame ranges, so they survive
-   re-analysis.
+   re-analysis. With no identities loaded the workspace is restore-only: the
+   assignment rows are replaced by a note and every detected face goes through
+   the enhancer and grain match without swapping.
 5. **Process & cache.** `Process frame`, `Process seq` or `Process chunk N/M`
    render the swap with the current assignments. `Restore mouths` applies
    the photo editor's mouth restoration to the swapped faces. `Match input grain`
@@ -672,6 +674,10 @@ switching back to `Photo` leaves that work untouched.
    with the chosen enhancer. A line under the checkboxes states what will
    happen for the current clip (for example `Fast 640 px pass · enhancer off`,
    `Full res · enhancer on` or `Full res · enhancer failed for this clip`).
+   Without identities, Process and Export still run (restore-only): all detected
+   faces are enhanced, with optional grain match on the enhanced faces and no
+   swap. `Restore only` replaces `Skip unassigned` in the sidebar and the
+   status line reads `Full res · restore-only · enhancer on`.
    GFPGAN works on each
    face's 512×512 crop, so memory does not grow with frame size and high quality
    attempts the enhancer even on large frames and small GPUs. If a crop really

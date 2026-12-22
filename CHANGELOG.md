@@ -8,6 +8,16 @@ Released versions match the git tags (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Added
+
+- Video processing works without identities. With an empty identity set the
+  Video workspace switches to restore-only mode: Process, chunk jobs and Export
+  run the selected enhancer (and optional grain match on enhanced faces) on
+  every detected face without swapping, and the sidebar marks the clip as
+  restore-only instead of requiring an identity image. Identity assignments and
+  *Skip unassigned* are ignored in this mode. `FACEFORGE_VIDEOTEST` runs
+  without identities too.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

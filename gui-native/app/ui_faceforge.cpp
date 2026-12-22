@@ -1761,6 +1761,13 @@ void video_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
         if (app) ids = app->identitiesSnapshot();
         const int nid = ids.count;
 
+        if (nid == 0) {
+            ui_text(a, ctx, x + 16.0f, cur_y, "No identities loaded.", t.text_muted, 12.5f);
+            cur_y += 22.0f;
+            ui_text(a, ctx, x + 16.0f, cur_y, "Detected faces are restored instead of swapped.",
+                    t.text_dim, 12.0f);
+            cur_y += 24.0f;
+        } else {
         for (int k = 0; k < seg.count && k < app::kVideoMaxFaces; ++k) {
             const Rect row{x + 14.0f, cur_y, w - 28.0f, 46.0f};
             const Rect th{row.x, row.y, 42.0f, 42.0f};
@@ -1825,6 +1832,7 @@ void video_left_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout& 
             v->clearFrameOverride();
         }
         cur_y += 34.0f;
+        }
     } else {
         section_header(a, ctx, t, x, cur_y, ICON_USER_FILLED, "Assign identities");
         cur_y += 28.0f;
@@ -2228,12 +2236,13 @@ void video_center_panel(Arena* a, UIContext* ctx, UIState* state, const Layout& 
         int32_t ids[app::kVideoMaxFaces];
         v->idsForFrame(v->cur, lcount, ids);
         const int nid = state->app ? state->app->identityCount() : 0;
+        const bool restore_only = nid == 0;
         const int def = state->app ? state->app->defaultIdentity() : 0;
         ui_text(a, ctx, x + 16.0f, trans_r.y - 20.0f, "faces:", t.text_dim, 12.0f);
         float fx = x + 64.0f;
         const float fx_max = x + w - 16.0f;
         for (int k = 0; k < lcount && k < 3; ++k) {
-            const bool skipped = ids[k] == app::kVideoSkipId;
+            const bool skipped = !restore_only && ids[k] == app::kVideoSkipId;
             const int id = ids[k] >= 0 ? ids[k] : def;
             const char* label = "default";
             app::IdentitiesSnapshot idsnap;
@@ -2241,8 +2250,9 @@ void video_center_panel(Arena* a, UIContext* ctx, UIState* state, const Layout& 
                 idsnap = state->app->identitiesSnapshot();
                 if (id >= 0 && id < idsnap.count) label = idsnap.labels[id].c_str();
             }
-            (void)nid;
-            const char* entry = arena_fmt(a, "%d:%s", k + 1, skipped ? "unchanged" : label);
+            const char* entry = arena_fmt(a, "%d:%s", k + 1,
+                                          skipped ? "unchanged"
+                                                  : (restore_only ? "restore" : label));
             const float ew = text_width(entry, 12.0f, 2);
             if (fx + ew > fx_max) break;
             ui_text(a, ctx, fx, trans_r.y - 20.0f, entry,
@@ -2393,6 +2403,7 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
     // ---- process & cache ----
     section_header(a, ctx, t, rx, cur_y, ICON_SLIDERS_FILLED, "Process & cache");
     cur_y += 30.0f;
+    const bool restore_only = !app || app->identityCount() == 0;
     {
         bool low = v->low_quality;
         if (ui_checkbox(a, ctx, rx + 16.0f, cur_y, "Low quality", &low, &t)) v->low_quality = low;
@@ -2405,10 +2416,14 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
         if (ui_checkbox(a, ctx, rx + 16.0f, cur_y, "Restore mouths", &mouth, &t)) {
             if (app) app->restore_mouth = mouth;
         }
-        bool dskip = v->default_skip;
-        if (ui_checkbox(a, ctx, rx + 122.0f, cur_y, "Skip unassigned", &dskip, &t)) {
-            v->default_skip = dskip;
-            v->selectSegmentAt(v->cur);
+        if (restore_only) {
+            ui_text(a, ctx, rx + 122.0f, cur_y + 3.0f, "Restore only", t.text_dim, 12.0f);
+        } else {
+            bool dskip = v->default_skip;
+            if (ui_checkbox(a, ctx, rx + 122.0f, cur_y, "Skip unassigned", &dskip, &t)) {
+                v->default_skip = dskip;
+                v->selectSegmentAt(v->cur);
+            }
         }
     }
     cur_y += 28.0f;
@@ -2427,6 +2442,9 @@ void video_right_sidebar(Arena* a, UIContext* ctx, UIState* state, const Layout&
     } else if (v->enhancer_failed) {
         ui_text(a, ctx, rx + 16.0f, cur_y, "Full res \xC2\xB7 enhancer failed for this clip",
                 Color{0xe0, 0xa0, 0x4a, 0xff}, 12.0f);
+    } else if (restore_only) {
+        ui_text(a, ctx, rx + 16.0f, cur_y, "Full res \xC2\xB7 restore-only \xC2\xB7 enhancer on",
+                t.text_dim, 12.0f);
     } else {
         ui_text(a, ctx, rx + 16.0f, cur_y, "Full res \xC2\xB7 enhancer on", t.text_dim, 12.0f);
     }

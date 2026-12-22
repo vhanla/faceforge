@@ -1857,12 +1857,20 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
     const int id_count = host_ ? host_->identityCount() : 0;
     const int def = host_ ? host_->defaultIdentity() : 0;
     const bool mouth = host_ ? host_->restore_mouth : true;
+    const bool restore_only = id_count == 0;
     engine.setRestoreMouth(mouth);
 
     ff_face act_faces[kVideoMaxFaces];
     int act_n = 0;
 
     for (int i = 0; i < n; ++i) {
+        // Without identities there is nothing to swap against; treat every
+        // detected face as an enhancer/grain target so the video works as a
+        // restore-only pass. Assignments (including skip) are ignored here.
+        if (restore_only) {
+            act_faces[act_n++] = faces[i];
+            continue;
+        }
         const int32_t chosen = ids[i];
         if (chosen == kVideoSkipId) continue;
         int id;
@@ -1888,6 +1896,7 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
         act_faces[act_n++] = faces[i];
     }
 
+    bool enhanced = false;
     if (quality == VideoQuality::High && act_n > 0 && !enhancer_failed && job_enhancer_ != 0) {
         engine.setEnhancer(job_enhancer_);
         // enhance writes a complete frame into a separate buffer; the two
@@ -1897,6 +1906,7 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
         if (enh_ok) {
             std::swap(scratch_, ebuf_);
             cur = ff::Image::borrow(scratch_.data(), W, H, W * 3);
+            enhanced = true;
         } else {
             enhancer_failed = true;
             engine.setEnhancer(0);
@@ -1910,7 +1920,11 @@ Video::RenderResult Video::renderFrame(ff::Engine& engine, const ff::Image& src,
     // (export) only. The pass updates `cur` in place: the core reads the
     // pristine `work` frame for the residual, so no third full-frame buffer or
     // copy is needed.
-    if (quality == VideoQuality::High && act_n > 0 && job_grain_match_ > 0) {
+    // In restore-only mode grain only makes sense on faces the enhancer
+    // actually smoothed; without a swap or enhancement the pristine grain is
+    // already there.
+    if (quality == VideoQuality::High && act_n > 0 && job_grain_match_ > 0 &&
+        (!restore_only || enhanced)) {
         ff::Image ref = ff::Image::borrow(work->data, W, H, work->stride);
         // Grain is cosmetic; a failure keeps the un-grained frame.
         (void)engine.grainMatch(cur, ref, act_faces, act_n, job_grain_match_, &cur);
@@ -1994,13 +2008,8 @@ bool Video::spawn(VideoJob kind) {
         setStatus("Wait for the current photo job to finish", true);
         return false;
     }
-    // Analysis only detects faces and stores samples; identities are needed
-    // when a swap is actually rendered (process/export).
-    if ((kind == VideoJob::Process || kind == VideoJob::Encode) &&
-        (!host_ || host_->identityCount() == 0)) {
-        setStatus("Add an identity image first", true);
-        return false;
-    }
+    // Process and export work with zero identities too: renderFrame then
+    // enhances every detected face without swapping.
     ensureCacheDirs();
     job = kind;
     cancel_.store(false, std::memory_order_release);
@@ -2523,7 +2532,6 @@ void Video::autotestStep() {
             return;
         case VideoTestState::Start: {
             if (!host_ || host_->busy()) return;
-            if (host_->identityCount() == 0) return;
             if (test_path_.empty()) {
                 test_state_ = VideoTestState::Done;
                 return;
